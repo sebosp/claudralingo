@@ -3,11 +3,11 @@
 //! graded, open, current or ahead; and the grades. The panel draws them, see [`crate::ui`].
 //!
 //! The grades follow the three tiers of the games, from the goal up: Good from the goal of
-//! the exercise, Great well above it, Legendary without a single error. Gold marks the top in
-//! the games (the loot of World of Warcraft, Diablo, Genshin, the completed path of Duolingo),
-//! purple the tier under it, green the first: the same here.
+//! the exercise (green), Great well above it (gold), Legendary without a single error and, in
+//! the typing, at the speed of the average typist (a shining indigo, the rarest color).
 use bevy::feathers::theme::ThemeToken;
 
+use crate::difficulty::Difficulty;
 use crate::drills::FINGERS;
 use crate::hanzi::data::HanziData;
 use crate::klavaro::{KbdGrid, N_BASIC_LESSONS};
@@ -38,6 +38,16 @@ impl Grade {
     }
 
     /// Of a hanzi level done: the misses over its ten words.
+    /// Of a session: [`Grade::of`] its accuracy, and Legendary only at the speed goal of the
+    /// exercise and lesson, if it has one ([`crate::game::speed_goal`]); 100% slower is Great.
+    pub fn of_result(accuracy: f64, wpm: f64, mode: ExerciseMode, lesson: Option<usize>, difficulty: Difficulty) -> Option<Grade> {
+        let grade = Grade::of(accuracy, crate::game::goal_at(mode, difficulty))?;
+        match crate::game::speed_goal_at(mode, lesson, difficulty) {
+            Some(speed) if grade == Grade::Legendary && wpm < speed => Some(Grade::Great),
+            _ => Some(grade),
+        }
+    }
+
     pub fn of_misses(misses: u32) -> Grade {
         match misses {
             0 => Grade::Legendary,
@@ -96,9 +106,8 @@ pub fn mastery(progress: &Progress, mode: ExerciseMode, layout: &Layout) -> Mast
         ExerciseMode::Fingers => Some(FINGERS.iter().map(|f| *f as usize).collect()),
         _ => None,
     };
-    let goal = crate::game::goal(mode);
-    let points = |accuracy: Option<f64>| -> usize {
-        match accuracy.and_then(|a| Grade::of(a, goal)) {
+    let points = |grade: Option<Grade>| -> usize {
+        match grade {
             Some(Grade::Good) => 1,
             Some(Grade::Great) => 2,
             Some(Grade::Legendary) => 3,
@@ -106,8 +115,8 @@ pub fn mastery(progress: &Progress, mode: ExerciseMode, layout: &Layout) -> Mast
         }
     };
     let (sum, n) = match lessons {
-        Some(lessons) => (lessons.iter().map(|l| points(best(sessions, mode, *l))).sum::<usize>(), lessons.len()),
-        None => (points(sessions.iter().filter(|s| s.mode == mode).map(|s| s.accuracy).reduce(f64::max)), 1),
+        Some(lessons) => (lessons.iter().map(|l| points(best_grade(sessions.iter().filter(|s| s.lesson == Some(*l)), mode))).sum::<usize>(), lessons.len()),
+        None => (points(best_grade(sessions.iter(), mode)), 1),
     };
     if n == 0 || sum * 5 < n * 3 {
         Mastery::Started
@@ -186,16 +195,21 @@ impl Section {
     }
 }
 
-/// The best accuracy of the sessions of a lesson.
-fn best(sessions: &[Session], mode: ExerciseMode, lesson: usize) -> Option<f64> {
-    sessions.iter().filter(|s| s.mode == mode && s.lesson == Some(lesson)).map(|s| s.accuracy).fold(None, |best, a| Some(best.map_or(a, |b: f64| b.max(a))))
+/// The best grade of sessions, those of the exercise among them.
+pub fn best_grade<'a>(sessions: impl Iterator<Item = &'a Session>, mode: ExerciseMode) -> Option<Grade> {
+    sessions.filter(|s| s.mode == mode).filter_map(|s| Grade::of_result(s.accuracy, s.velocity, mode, s.lesson, s.difficulty)).max()
+}
+
+/// Where sessions of an exercise stand: their best grade, else their best accuracy below the goal.
+fn standing<'a>(sessions: impl Iterator<Item = &'a Session> + Clone, mode: ExerciseMode) -> Status {
+    if let Some(grade) = best_grade(sessions.clone(), mode) {
+        return Status::Passed(grade);
+    }
+    sessions.filter(|s| s.mode == mode).map(|s| s.accuracy).reduce(f64::max).map_or(Status::NotYet, Status::Below)
 }
 
 fn status(sessions: &[Session], mode: ExerciseMode, lesson: usize) -> Status {
-    match best(sessions, mode, lesson) {
-        Some(b) => Grade::of(b, crate::game::goal(mode)).map_or(Status::Below(b), Status::Passed),
-        None => Status::NotYet,
-    }
+    standing(sessions.iter().filter(|s| s.lesson == Some(lesson)), mode)
 }
 
 /// The lessons of a course with a lock: the ones after `unlocked` are ahead.
@@ -309,11 +323,7 @@ fn typing_sections(progress: &Progress, grid: &KbdGrid, layout: &Layout) -> Vec<
     sections.push(Section { name: "Finger drills".into(), lessons: fingers, scored: true });
     // The exercises without lessons, graded by their best session.
     let mode_lesson = |mode: ExerciseMode| {
-        let best = sessions.iter().filter(|s| s.mode == mode).map(|s| s.accuracy).reduce(f64::max);
-        let status = match best {
-            Some(b) => Grade::of(b, crate::game::goal(mode)).map_or(Status::Below(b), Status::Passed),
-            None => Status::NotYet,
-        };
+        let status = standing(sessions.iter(), mode);
         Lesson { title: mode.name().to_string(), cjk: None, status, current: progress.mode == mode, go: Go::Mode(mode) }
     };
     sections.push(Section { name: "Exercises".into(), lessons: EXERCISES.iter().map(|m| mode_lesson(*m)).collect(), scored: true });
@@ -409,11 +419,11 @@ mod tests {
     use crate::layout::LayoutId;
 
     fn session(mode: ExerciseMode, lesson: usize, accuracy: f64) -> Session {
-        Session { elapsed: 60.0, mode, lesson: Some(lesson), accuracy, velocity: 20.0, fluidness: 80.0, finished_at: 1_793_000_000, quality: None }
+        Session { elapsed: 60.0, mode, lesson: Some(lesson), accuracy, velocity: 60.0, fluidness: 80.0, finished_at: 1_793_000_000, quality: None, difficulty: Default::default() }
     }
 
     #[test]
-    fn the_grades_start_at_the_goal_and_gold_needs_no_error() {
+    fn the_grades_start_at_the_goal_and_legendary_needs_no_error() {
         assert_eq!(Grade::of(94.9, 95.0), None);
         assert_eq!(Grade::of(95.0, 95.0), Some(Grade::Good));
         assert_eq!(Grade::of(97.9, 95.0), Some(Grade::Good));
@@ -429,7 +439,24 @@ mod tests {
     }
 
     #[test]
-    fn the_star_of_an_exercise_goes_from_gray_to_gold() {
+    fn legendary_typing_is_flawless_at_the_speed_of_the_lesson() {
+        let first = crate::game::FIRST_LESSON_WPM;
+        assert_eq!(Grade::of_result(98.0, 80.0, ExerciseMode::Basic, Some(1), Difficulty::Normal), Some(Grade::Great));
+        assert_eq!(Grade::of_result(100.0, first - 1.0, ExerciseMode::Basic, Some(1), Difficulty::Normal), Some(Grade::Great));
+        assert_eq!(Grade::of_result(100.0, first, ExerciseMode::Basic, Some(1), Difficulty::Normal), Some(Grade::Legendary));
+        // The same speed is not enough later in the course.
+        assert_eq!(Grade::of_result(100.0, first, ExerciseMode::Basic, Some(22), Difficulty::Normal), Some(Grade::Great));
+        assert_eq!(Grade::of_result(100.0, 0.0, ExerciseMode::Penmanship, Some(1), Difficulty::Normal), Some(Grade::Legendary));
+        let slow = Session { velocity: 15.0, ..session(ExerciseMode::Basic, 1, 100.0) };
+        let fast = Session { velocity: 60.0, accuracy: 96.0, ..slow.clone() };
+        assert_eq!(best_grade([&slow, &fast].into_iter(), ExerciseMode::Basic), Some(Grade::Great));
+        assert_eq!(standing([&fast].into_iter(), ExerciseMode::Basic), Status::Passed(Grade::Good));
+        let failed = Session { accuracy: 90.0, ..slow.clone() };
+        assert_eq!(standing([&failed].into_iter(), ExerciseMode::Basic), Status::Below(90.0));
+    }
+
+    #[test]
+    fn the_star_of_an_exercise_goes_from_gray_to_indigo() {
         let layout = LayoutId::QwertyUs.build();
         let mut progress = Progress { layout: LayoutId::QwertyUs, ..Progress::default() };
         let fingers: Vec<usize> = FINGERS.iter().map(|f| *f as usize).collect();

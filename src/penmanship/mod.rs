@@ -54,14 +54,15 @@ const MISSES_FOR_HINT: u32 = 2;
 const HINT_AFTER_SECONDS: f32 = 8.0;
 /// The stroke is written before the eyes: the pen takes `DEMO_DRAW` seconds, the line stays a
 /// moment and fades. The figure is demonstrated whole when it starts, stroke after stroke.
-const GLIMPSE_SECONDS: f32 = 2.4;
-const DEMO_DRAW: f32 = 1.2;
-const DEMO_FADE: f32 = 0.5;
+/// Four times quicker than the first pace (2.4, 1.2, 0.5 s), on the user's word (2026-11-09).
+const GLIMPSE_SECONDS: f32 = 0.6;
+const DEMO_DRAW: f32 = 0.3;
+const DEMO_FADE: f32 = 0.125;
+/// The counts stand this far from the stroke, across it: never on the line.
+const COUNT_OFFSET: f32 = 26.0;
 /// The counts of a figure shown on the sheet, at most.
 const MAX_COUNTS: usize = 8;
 const WRONG_SECONDS: f32 = 1.4;
-/// The share of the strokes right on the first try to open the next lesson.
-const GOAL: f64 = 75.0;
 /// The strokes are compared scaled up: the matcher's distances are those of a hanzi filling
 /// its 1024 box, a letter is an x-height of 130 px. At 2.5 the start and the end must be
 /// within about one x-height of the model's, the stroke on average within three quarters.
@@ -716,9 +717,11 @@ fn end_lesson(practice: &mut Practice, progress: &mut Progress) {
         finished_at: now,
         elapsed: 0.0,
         quality: Some(quality),
+        difficulty: crate::difficulty::current(),
     });
-    practice.passed = Some(quality >= GOAL);
-    practice.message = if quality >= GOAL {
+    let goal = crate::game::goal(ExerciseMode::Penmanship);
+    practice.passed = Some(quality >= goal);
+    practice.message = if quality >= goal {
         if lesson + 1 < n_lessons() {
             progress.penmanship.unlocked = progress.penmanship.unlocked.max(lesson + 1);
             format!("Lesson complete: {quality:.0}% of the strokes on the first try. Enter goes on to the next lesson")
@@ -726,7 +729,7 @@ fn end_lesson(practice: &mut Practice, progress: &mut Progress) {
             format!("Lesson complete: {quality:.0}% of the strokes on the first try. The small letters are done!")
         }
     } else {
-        format!("Below the goal: {quality:.0}% of the strokes on the first try, {GOAL:.0}% opens the next lesson. F5 writes it again")
+        format!("Below the goal: {quality:.0}% of the strokes on the first try, {goal:.0}% opens the next lesson. F5 writes it again")
     };
     progress.save();
 }
@@ -781,14 +784,41 @@ fn along(points: &[Vec2], t: f32) -> Vec<Vec2> {
     part
 }
 
-/// Where each count of a stroke begins, as a fraction of its length.
-fn count_fractions(stroke: &letters::Stroke) -> Vec<(f32, Vec2)> {
+/// Where each count of a stroke begins, as a fraction of its length, the point, and the side
+/// to show its number: across the stroke, above it (below the y of the sheet), to the left for
+/// an upright stroke.
+fn count_fractions(stroke: &letters::Stroke) -> Vec<(f32, Vec2, Vec2)> {
     let mut lengths = vec![0.0f32];
     for w in stroke.points.windows(2) {
         lengths.push(lengths.last().unwrap_or(&0.0) + w[0].distance(w[1]));
     }
     let total = lengths.last().copied().unwrap_or(0.0).max(1e-6);
-    stroke.counts.iter().filter_map(|i| Some((lengths.get(*i)? / total, *stroke.points.get(*i)?))).collect()
+    let points = &stroke.points;
+    stroke
+        .counts
+        .iter()
+        .filter_map(|i| {
+            let p = *points.get(*i)?;
+            let (a, b) = (points[i.saturating_sub(1)], points[(*i + 1).min(points.len() - 1)]);
+            Some((lengths.get(*i)? / total, p, count_side(b - a)))
+        })
+        .collect()
+}
+
+/// The side of a count on a stroke going `direction`: the normal pointing up, or left when
+/// the stroke is upright.
+fn count_side(direction: Vec2) -> Vec2 {
+    let Some(d) = direction.try_normalize() else {
+        return Vec2::NEG_Y;
+    };
+    let normal = Vec2::new(-d.y, d.x);
+    if normal.y.abs() < 0.35 {
+        if normal.x < 0.0 { normal } else { -normal }
+    } else if normal.y < 0.0 {
+        normal
+    } else {
+        -normal
+    }
 }
 
 fn paint(color: Color, alpha: f32) -> Paint<'static> {
@@ -1087,21 +1117,23 @@ fn place_counts(practice: Res<Practice>, mut labels: Query<(&CountLabel, &mut No
     if !practice.is_changed() {
         return;
     }
-    let shown: Vec<(f32, Vec2)> = match practice.demo_stroke() {
+    let shown: Vec<(f32, Vec2, Vec2)> = match practice.demo_stroke() {
         Some(stroke) => {
             let t = ((GLIMPSE_SECONDS - practice.glimpse) / DEMO_DRAW).min(1.0);
-            count_fractions(stroke).into_iter().filter(|(at, _)| *at <= t + 1e-3).take(MAX_COUNTS).collect()
+            count_fractions(stroke).into_iter().filter(|(at, ..)| *at <= t + 1e-3).take(MAX_COUNTS).collect()
         }
         _ => Vec::new(),
     };
     for (CountLabel(i), mut node, mut text) in &mut labels {
         match shown.get(*i) {
-            Some((_, p)) => {
+            Some((_, p, side)) => {
                 node.display = Display::Flex;
                 node.left = percent(100.0 * p.x / WIDTH as f32);
                 node.top = percent(100.0 * p.y / practice.height() as f32);
-                // Beside the point, to the left and a little below: off the stroke.
-                node.margin = UiRect { left: px(-30.0), top: px(-12.0), ..default() };
+                // Across the stroke from the point, above or beside it: off the line. The
+                // number is about 12 by 24 pixels, centered there.
+                let at = *side * COUNT_OFFSET;
+                node.margin = UiRect { left: px(at.x - 6.0), top: px(at.y - 12.0), ..default() };
                 let label = format!("{}", i + 1);
                 if text.0 != label {
                     text.0 = label;

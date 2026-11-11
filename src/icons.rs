@@ -42,10 +42,12 @@ pub enum Icon {
     Forward,
     /// Two bars: the exercise waits.
     Pause,
+    /// The hollow arrow up of the shift key: the advice of the auto shift.
+    Shift,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 12] = [
+    pub const ALL: [Icon; 13] = [
         Icon::Restart,
         Icon::Lessons,
         Icon::Stats,
@@ -58,6 +60,7 @@ impl Icon {
         Icon::Home,
         Icon::Forward,
         Icon::Pause,
+        Icon::Shift,
     ];
 }
 
@@ -321,6 +324,21 @@ fn draw(icon: Icon) -> Pixmap {
             }
             if let Some(path) = pb.finish() {
                 pixmap.fill_path(&path, &paint, FillRule::Winding, ts, None);
+            }
+        }
+        Icon::Shift => {
+            // The arrow of the shift key, hollow: a head on a short stem.
+            let mut pb = PathBuilder::new();
+            pb.move_to(32.0, 9.0);
+            pb.line_to(55.0, 33.0);
+            pb.line_to(42.0, 33.0);
+            pb.line_to(42.0, 54.0);
+            pb.line_to(22.0, 54.0);
+            pb.line_to(22.0, 33.0);
+            pb.line_to(9.0, 33.0);
+            pb.close();
+            if let Some(path) = pb.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, ts, None);
             }
         }
         Icon::Listen => {

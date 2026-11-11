@@ -516,6 +516,7 @@ fn finish(drill: &mut Drill, progress: &mut Progress) {
         finished_at: now_unix_seconds(),
         elapsed,
         quality: None,
+        difficulty: crate::difficulty::current(),
     });
     progress.save();
 }

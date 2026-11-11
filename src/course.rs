@@ -92,7 +92,7 @@ pub fn learned_chars(grid: &KbdGrid, lesson: usize) -> Vec<char> {
 
 /// The common English words of SCOWL, by level, the most common first, see
 /// `scripts/prepare_words.py`.
-const DICTIONARY: &str = include_str!("../data/scowl/english.txt");
+pub const DICTIONARY: &str = include_str!("../data/scowl/english.txt");
 
 /// The words of the dictionary typed with the characters learned only and with a key of the
 /// lesson, with their weight: the common words and the words with more keys of the lesson come

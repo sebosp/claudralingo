@@ -1,10 +1,10 @@
 //! The history of a lesson at its end, above the summary: the words per minute, the accuracy and
 //! the fluidness of its last sessions, the one just typed the last point. One small chart per
-//! measure, side by side under their columns of the results: they have no common scale. Each
-//! has a dashed reference, named at its left end: the speed of the average typist, the
-//! accuracy to pass the exercise, Klavaro's goal of fluidness.
+//! measure, side by side under their columns of the results, which name them: they have no
+//! common scale. Each has a dashed green target, named when the pointer rests on it: the speed
+//! Legendary asks for in the lesson, the accuracy to pass the exercise, Klavaro's
+//! goal of fluidness.
 use bevy::asset::RenderAssetUsages;
-use bevy::feathers::display::label_dim;
 use bevy::feathers::theme::UiTheme;
 use bevy::feathers::tokens as feathers_tokens;
 use bevy::prelude::*;
@@ -26,25 +26,33 @@ const SCALE: f32 = 2.0;
 pub struct HistoryRow;
 #[derive(Component, Default, Clone)]
 struct HistoryChart(usize);
-/// The name of the reference of a chart, at the left end of its dashed line: the last point,
-/// the session just typed, is at the right.
+/// The band along the reference line of a chart that shows its name under the pointer.
+#[derive(Component, Default, Clone)]
+struct HistoryHit(usize);
+/// The name of the reference of a chart, at the left end of its dashed line (the last point,
+/// the session just typed, is at the right), shown while the pointer is on the line.
 #[derive(Component, Default, Clone)]
 struct HistoryRef(usize);
+/// The height of [`HistoryHit`], the line in its middle.
+const HIT: f32 = 14.0;
 
 /// The words per minute of the average typist: 51.56 over 168,000 volunteers, Dhakal, Feit,
 /// Kristensson and Oulasvirta, "Observations on Typing from 136 Million Keystrokes", CHI 2018.
 pub const AVERAGE_WPM: f64 = 51.56;
 
-/// The reference line of a chart: the average typist, the goal of the exercise, the fluidity
-/// Klavaro asks of its fluidness exercises; and its name.
-fn reference(i: usize, mode: ExerciseMode) -> (f64, String) {
+/// The reference line of a chart: the speed of a Legendary grade in the lesson, the goal of
+/// the exercise, the fluidity Klavaro asks of its fluidness exercises; and its name.
+fn reference(i: usize, mode: ExerciseMode, lesson: Option<usize>) -> (f64, String) {
     match i {
-        0 => (AVERAGE_WPM, format!("average typist {AVERAGE_WPM:.0}")),
+        0 => {
+            let wpm = crate::game::speed_goal(mode, lesson).unwrap_or(AVERAGE_WPM);
+            (wpm, format!("Goal {wpm:.0} wpm"))
+        }
         1 => {
             let goal = crate::game::goal(mode);
-            (goal, format!("goal {goal:.0}%"))
+            (goal, format!("Goal {goal:.0}%"))
         }
-        _ => (crate::klavaro::fluidness::GOAL_FLUIDITY, format!("goal {:.0}%", crate::klavaro::fluidness::GOAL_FLUIDITY)),
+        _ => (crate::klavaro::fluidness::GOAL_FLUIDITY, format!("Goal {:.0}%", crate::klavaro::fluidness::GOAL_FLUIDITY)),
     }
 }
 
@@ -56,11 +64,9 @@ pub struct HistoryPlugin;
 
 impl Plugin for HistoryPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Charts>().add_systems(Startup, make_charts).add_systems(Update, update_history.after(crate::game::GameSystems));
+        app.init_resource::<Charts>().add_systems(Startup, make_charts).add_systems(Update, (update_history.after(crate::game::GameSystems), show_refs));
     }
 }
-
-const TITLES: [&str; 3] = ["wpm", "accuracy", "fluidness"];
 
 /// The row of the charts, hidden until the end of a lesson with a history.
 pub fn view() -> impl Scene {
@@ -83,19 +89,22 @@ fn chart(i: usize) -> impl Scene {
             flex_grow: 1.0,
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::Center,
-            row_gap: px(2),
         }
         Children [
-            @label_dim(TITLES[i])
-            --
             Node { width: px(CHART.0), height: px(CHART.1), max_width: percent(100) }
             ImageNode
             HistoryChart({i})
             Children [
-                Text("")
-                TextFont { font_size: FontSize::Px(10.0) }
-                Node { position_type: PositionType::Absolute, left: px(2) }
-                HistoryRef({i})
+                Node { position_type: PositionType::Absolute, left: px(0), width: percent(100), height: px(HIT) }
+                HistoryHit({i})
+                Children [
+                    Text("")
+                    TextFont { font_size: FontSize::Px(10.0) }
+                    Node { position_type: PositionType::Absolute, left: px(2) }
+                    Visibility::Hidden
+                    Pickable::IGNORE
+                    HistoryRef({i})
+                ]
             ]
         ]
     }
@@ -116,7 +125,7 @@ fn make_charts(mut charts: ResMut<Charts>, mut images: ResMut<Assets<Image>>) {
 }
 
 /// The lesson key of the sessions of an exercise, as [`crate::game`] logs them.
-fn lesson_key(exercise: &Exercise) -> Option<usize> {
+pub fn lesson_key(exercise: &Exercise) -> Option<usize> {
     match exercise.mode {
         ExerciseMode::Basic | ExerciseMode::Layers => Some(exercise.lesson),
         ExerciseMode::Fingers => Some(exercise.finger as usize),
@@ -131,7 +140,7 @@ pub fn series(sessions: &[Session], mode: ExerciseMode, lesson: Option<usize>) -
     same[same.len().saturating_sub(MAX_POINTS)..].to_vec()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_history(
     exercise: Res<Exercise>,
     progress: Res<Progress>,
@@ -140,7 +149,8 @@ fn update_history(
     mut images: ResMut<Assets<Image>>,
     mut rows: Query<&mut Node, With<HistoryRow>>,
     mut nodes: Query<(&HistoryChart, &mut ImageNode)>,
-    mut refs: Query<(&HistoryRef, &mut Text, &mut Node, &mut TextColor, &mut TextFont), Without<HistoryRow>>,
+    mut refs: Query<(&HistoryRef, &mut Text, &mut Node, &mut TextColor, &mut TextFont), (Without<HistoryRow>, Without<HistoryHit>)>,
+    mut hits: Query<(&HistoryHit, &mut Node), (Without<HistoryRow>, Without<HistoryRef>)>,
     asset_server: Res<AssetServer>,
 ) {
     if !exercise.is_changed() && !progress.is_changed() && !theme.is_changed() {
@@ -163,19 +173,22 @@ fn update_history(
     for (HistoryRef(i), mut text, mut node, mut color, mut font) in &mut refs {
         font.font = bevy::text::FontSource::Handle(asset_server.load(bevy::feathers::constants::fonts::REGULAR));
         let values: Vec<f64> = points.iter().map(|p| p[*i]).collect();
-        let (value, name) = reference(*i, exercise.mode);
+        let (value, name) = reference(*i, exercise.mode, lesson_key(&exercise));
         text.0 = name;
         color.0 = theme.color(&feathers_tokens::TEXT_DIM);
-        // Just above the line, below it when the line is near the top.
+        // Just above the line, below it when the line is near the top; the band is centered on it.
         let y = line_y(&values, value);
-        node.top = px(if y > 14.0 { y - 13.0 } else { y + 2.0 });
+        node.top = px(if y > 14.0 { HIT / 2.0 - 13.0 } else { HIT / 2.0 + 2.0 });
+        for (_, mut hit) in hits.iter_mut().filter(|(HistoryHit(h), _)| h == i) {
+            hit.top = px(y - HIT / 2.0);
+        }
     }
     for (HistoryChart(i), mut node) in &mut nodes {
         let values: Vec<f64> = points.iter().map(|p| p[*i]).collect();
         let Some(handle) = charts.0.get(*i) else {
             continue;
         };
-        if let Some(pixmap) = draw(&values, Some(reference(*i, exercise.mode).0), &theme)
+        if let Some(pixmap) = draw(&values, Some(reference(*i, exercise.mode, lesson_key(&exercise)).0), &theme)
             && let Some(mut image) = images.get_mut(handle)
         {
             *image = Image::new(
@@ -188,6 +201,24 @@ fn update_history(
         }
         if node.image != *handle {
             node.image = handle.clone();
+        }
+    }
+}
+
+/// The name of a reference line shows while the pointer is on the line.
+fn show_refs(
+    hovers: Res<bevy::picking::hover::HoverMap>,
+    parents: Query<&ChildOf>,
+    hits: Query<&HistoryHit>,
+    mut refs: Query<(&HistoryRef, &mut Visibility)>,
+) {
+    let hovered = hovers.values().flat_map(|hovered| hovered.keys()).find_map(|e| {
+        std::iter::successors(Some(*e), |e| parents.get(*e).ok().map(ChildOf::parent)).find_map(|e| hits.get(e).ok().map(|h| h.0))
+    });
+    for (HistoryRef(i), mut visibility) in &mut refs {
+        let wanted = if hovered == Some(*i) { Visibility::Inherited } else { Visibility::Hidden };
+        if *visibility != wanted {
+            *visibility = wanted;
         }
     }
 }
@@ -219,8 +250,8 @@ fn paint(color: Color) -> Paint<'static> {
     paint
 }
 
-/// A line through the values, the last one marked; the reference dashed, the base of the chart
-/// a faint rule.
+/// A line through the values, the last one marked; the reference dashed in the green of a goal
+/// reached, the base of the chart a faint rule.
 fn draw(values: &[f64], goal: Option<f64>, theme: &UiTheme) -> Option<Pixmap> {
     let (w, h) = (CHART.0 * SCALE, CHART.1 * SCALE);
     let mut pixmap = Pixmap::new(w as u32, h as u32)?;
@@ -240,9 +271,9 @@ fn draw(values: &[f64], goal: Option<f64>, theme: &UiTheme) -> Option<Pixmap> {
         let mut pb = PathBuilder::new();
         pb.move_to(0.0, y(goal));
         pb.line_to(w, y(goal));
-        let dashed = Stroke { dash: StrokeDash::new(vec![4.0 * SCALE, 3.0 * SCALE], 0.0), ..thin.clone() };
+        let dashed = Stroke { width: 1.5 * SCALE, dash: StrokeDash::new(vec![4.0 * SCALE, 3.0 * SCALE], 0.0), ..thin.clone() };
         if let Some(path) = pb.finish() {
-            pixmap.stroke_path(&path, &paint(theme.color(&feathers_tokens::TEXT_DIM)), &dashed, ts, None);
+            pixmap.stroke_path(&path, &paint(theme.color(&tokens::GRADE_GOOD)), &dashed, ts, None);
         }
     }
     let line_color = theme.color(&tokens::PROGRESS_BAR);
@@ -272,7 +303,7 @@ mod tests {
     use super::*;
 
     fn session(mode: ExerciseMode, lesson: Option<usize>, velocity: f64) -> Session {
-        Session { elapsed: 60.0, mode, lesson, accuracy: 96.0, velocity, fluidness: 70.0, finished_at: 0, quality: None }
+        Session { elapsed: 60.0, mode, lesson, accuracy: 96.0, velocity, fluidness: 70.0, finished_at: 0, quality: None, difficulty: Default::default() }
     }
 
     #[test]
@@ -289,9 +320,11 @@ mod tests {
 
     #[test]
     fn every_chart_has_a_reference_inside_it() {
-        assert_eq!(reference(0, ExerciseMode::Basic).0, AVERAGE_WPM);
-        assert_eq!(reference(1, ExerciseMode::Basic), (95.0, "goal 95%".to_string()));
-        assert_eq!(reference(2, ExerciseMode::Basic).1, "goal 70%");
+        assert_eq!(reference(0, ExerciseMode::Basic, Some(1)), (20.0, "Goal 20 wpm".to_string()));
+        assert_eq!(reference(0, ExerciseMode::Basic, Some(crate::klavaro::N_BASIC_LESSONS)).0, AVERAGE_WPM.round());
+        assert_eq!(reference(0, ExerciseMode::Quotes, None).0, AVERAGE_WPM.round());
+        assert_eq!(reference(1, ExerciseMode::Basic, Some(1)), (95.0, "Goal 95%".to_string()));
+        assert_eq!(reference(2, ExerciseMode::Basic, Some(1)).1, "Goal 70%");
         // A slow learner: the average typist is still on the chart, at its top.
         let y = line_y(&[12.0, 15.0], AVERAGE_WPM);
         assert!(y > 0.0 && y < 12.0, "{y}");

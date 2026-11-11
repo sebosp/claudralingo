@@ -71,10 +71,12 @@ const INTRO_END: f32 = 0.5;
 /// The word glows once a write is done, to sink in.
 const GLOW_SECONDS: f32 = 1.5;
 /// A write done, the word is written again before the eyes in green, as slowly as the intro,
-/// then flashes this many times, once a second, and fades out: the drawing is clean for the
-/// next write. See [`finale_looks`].
-const FINALE_FLASHES: f32 = 3.0;
-const FINALE_FADE: f32 = 2.0;
+/// then flashes `FINALE_FLASHES` times, one every `FLASH_PERIOD` seconds, and fades out: the
+/// drawing is clean for the next write. Four times quicker than the first pace (once a second,
+/// a fade of 2 s), on the user's word (2026-11-09). See [`finale_looks`].
+const FLASH_PERIOD: f32 = 0.25;
+const FINALE_FLASHES: f32 = 3.0 * FLASH_PERIOD;
+const FINALE_FADE: f32 = 0.5;
 /// The last brush stroke stays over the character, to compare its thickness.
 const ECHO_SECONDS: f32 = 1.4;
 /// The misses of a step that repeat it.
@@ -1337,6 +1339,7 @@ fn pick_candidate(practice: &mut Practice, progress: &mut Progress, data: &Hanzi
         finished_at: now,
         elapsed: now.saturating_sub(practice.begun).min(600) as f64,
         quality,
+        difficulty: crate::difficulty::current(),
     };
     progress.current().sessions.push(session);
     let learned = match quality {
@@ -1456,7 +1459,7 @@ fn strokes_of(data: &HanziData, word: usize) -> Vec<usize> {
 
 /// The finale at `t` seconds: the character on the drawing and the looks of its strokes, `None`
 /// once it is over. Each character is written in turn as in the intro, then the last one
-/// flashes, its opacity from 1 to 0 and back once a second, and fades out.
+/// flashes, its opacity from 1 to 0 and back every [`FLASH_PERIOD`], and fades out.
 fn finale_looks(t: f32, strokes: &[usize]) -> Option<(usize, Vec<Look>)> {
     let mut t = t.max(0.0);
     for (i, n) in strokes.iter().enumerate() {
@@ -1476,7 +1479,7 @@ fn finale_looks(t: f32, strokes: &[usize]) -> Option<(usize, Vec<Look>)> {
     }
     let last = strokes.len().checked_sub(1)?;
     let alpha = if t < FINALE_FLASHES {
-        0.5 + 0.5 * (std::f32::consts::TAU * t).cos()
+        0.5 + 0.5 * (std::f32::consts::TAU * t / FLASH_PERIOD).cos()
     } else if t < FINALE_FLASHES + FINALE_FADE {
         1.0 - (t - FINALE_FLASHES) / FINALE_FADE
     } else {
@@ -2039,7 +2042,7 @@ mod tests {
         assert_eq!(char_index, 1);
         assert_eq!(looks[0], Look::Reveal(1.0, 1.0));
         assert_eq!(looks[2], Look::Hidden);
-        // Then the flashes: whole at each second, gone in between.
+        // Then the flashes: whole at each period, gone in between.
         let alpha = |t: f32| match finale_looks(first + second + t, &strokes) {
             Some((1, looks)) => match looks[0] {
                 Look::Reveal(1.0, a) => a,
@@ -2048,10 +2051,10 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert!((alpha(0.0) - 1.0).abs() < 1e-4);
-        assert!(alpha(0.5) < 1e-4);
-        assert!((alpha(2.0) - 1.0).abs() < 1e-3);
+        assert!(alpha(0.5 * FLASH_PERIOD) < 1e-4);
+        assert!((alpha(2.0 * FLASH_PERIOD) - 1.0).abs() < 1e-3);
         // The fade, then a clean drawing.
-        assert!((alpha(FINALE_FLASHES + 1.0) - 0.5).abs() < 1e-3);
+        assert!((alpha(FINALE_FLASHES + 0.5 * FINALE_FADE) - 0.5).abs() < 1e-3);
         assert_eq!(finale_looks(first + second + FINALE_FLASHES + FINALE_FADE + 0.01, &strokes), None);
         assert_eq!(finale_looks(0.0, &[]), None);
     }

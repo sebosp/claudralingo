@@ -63,6 +63,9 @@ struct GradeRow;
 struct GradeStar(usize);
 #[derive(Component, Default, Clone)]
 struct GradeName;
+/// A star or the name of a Legendary grade, which shine, see [`shine_legendary`].
+#[derive(Component, Default, Clone)]
+struct Shining;
 
 #[derive(Component, Default, Clone)]
 struct LiveStats;
@@ -328,6 +331,8 @@ pub enum Panel {
     Strokes,
     /// The exercise on paper, see [`crate::print`].
     Print,
+    /// A game of Survivor, it reads the keys itself, see [`crate::survivor`].
+    Survivor,
 }
 
 /// The tabs of the settings, one per subject and the general ones.
@@ -446,7 +451,7 @@ impl Plugin for UiPlugin {
                 show_mode_views,
                 update_lesson_label,
                 (update_live_stats, show_pause, show_skip_words),
-                update_message,
+                (update_message, shine_legendary).chain(),
                 update_suggestion,
                 show_panels.run_if(resource_changed::<Panel>),
                 fill_lessons.run_if(resource_changed::<Panel>),
@@ -486,7 +491,9 @@ fn spawn_ui(mut commands: Commands, progress: Res<Progress>) {
     let sheets = list_rows_from_strings(Style::ALL.map(Style::name), sheet);
     let switch = crate::sounds::Switch::ALL.iter().position(|s| *s == progress.switch);
     let switches = list_rows_from_strings(crate::sounds::Switch::ALL.map(crate::sounds::Switch::name), switch);
-    commands.spawn_scene(root(layouts, backgrounds, themes, sheets, switches));
+    use crate::difficulty::Difficulty;
+    let difficulties = list_rows_from_strings(Difficulty::ALL.map(Difficulty::name), Some(progress.difficulty.index()));
+    commands.spawn_scene(root(layouts, backgrounds, themes, sheets, switches, difficulties));
 }
 
 fn root(
@@ -495,6 +502,7 @@ fn root(
     themes: Box<dyn SceneList>,
     sheets: Box<dyn SceneList>,
     switches: Box<dyn SceneList>,
+    difficulties: Box<dyn SceneList>,
 ) -> impl Scene {
     bsn! {
         // The root is a flex item of the viewport: without a minimum height of 0 it grows with
@@ -754,14 +762,21 @@ fn root(
                 @crate::icons::icon(crate::icons::Icon::Pause)
                 Node { width: px(56), height: px(56) }
                 --
-                Node { flex_direction: FlexDirection::Row } PauseKey
+                Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: px(12) }
+                Children [
+                    @label("Press") TextFont { font_size: FontSize::Px(22.0) }
+                    --
+                    Node { flex_direction: FlexDirection::Row } PauseKey
+                    --
+                    @label("to continue") TextFont { font_size: FontSize::Px(22.0) }
+                ]
             ]
             --
             @crate::home::overlay()
             --
             @help_overlay()
             --
-            @settings_overlay(layouts, backgrounds, themes, sheets, switches)
+            @settings_overlay(layouts, backgrounds, themes, sheets, switches, difficulties)
             --
             @lessons_overlay()
             --
@@ -910,6 +925,7 @@ fn settings_overlay(
     themes: Box<dyn SceneList>,
     sheets: Box<dyn SceneList>,
     switches: Box<dyn SceneList>,
+    difficulties: Box<dyn SceneList>,
 ) -> impl Scene {
     bsn! {
         Node {
@@ -978,38 +994,6 @@ fn settings_overlay(
                             column_gap: px(12),
                         }
                         Children [
-                            @label("Keyboard") Node { min_width: px(110) }
-                            --
-                            @FeathersSelect {
-                                @options: layouts,
-                            }
-                            Node {
-                                min_width: px(180),
-                            }
-                            LayoutSelect
-                            on(on_layout_change)
-                        ]
-                        --
-                        Node {
-                            flex_direction: FlexDirection::Row,
-                            align_items: AlignItems::Center,
-                            column_gap: px(12),
-                        }
-                        Children [
-                            @FeathersButton {
-                                @caption: bsn! { @caption("Paste ZMK keymap") }
-                            }
-                            on(paste_keymap)
-                            --
-                            @label_dim("Copy your .keymap file, or drop it on the window") KeymapStatus
-                        ]
-                        --
-                        Node {
-                            flex_direction: FlexDirection::Row,
-                            align_items: AlignItems::Center,
-                            column_gap: px(12),
-                        }
-                        Children [
                             @label("Theme") Node { min_width: px(110) }
                             --
                             @FeathersSelect {
@@ -1029,6 +1013,25 @@ fn settings_overlay(
                                 min_width: px(110),
                             }
                             on(on_background_change)
+                        ]
+                        --
+                        Node {
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            column_gap: px(12),
+                        }
+                        Children [
+                            @label("Difficulty") Node { min_width: px(110) }
+                            --
+                            @FeathersSelect {
+                                @options: difficulties,
+                            }
+                            Node {
+                                min_width: px(150),
+                            }
+                            on(on_difficulty_change)
+                            --
+                            @label_dim("Novice asks less speed and allows more errors, Hard more; Hardcore fails at the first wrong key")
                         ]
                         --
                         @setting_checkbox(Setting::LockLessons, "Lock lessons: pass a lesson to open the next one")
@@ -1102,6 +1105,38 @@ fn settings_overlay(
                     }
                     TabPanel({SettingsTab::Typing})
                     Children [
+                        Node {
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            column_gap: px(12),
+                        }
+                        Children [
+                            @label("Keyboard") Node { min_width: px(110) }
+                            --
+                            @FeathersSelect {
+                                @options: layouts,
+                            }
+                            Node {
+                                min_width: px(180),
+                            }
+                            LayoutSelect
+                            on(on_layout_change)
+                        ]
+                        --
+                        Node {
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            column_gap: px(12),
+                        }
+                        Children [
+                            @FeathersButton {
+                                @caption: bsn! { @caption("Paste ZMK keymap") }
+                            }
+                            on(paste_keymap)
+                            --
+                            @label_dim("Copy your .keymap file, or drop it on the window") KeymapStatus
+                        ]
+                        --
                         @setting_checkbox(Setting::FixWithBackspace, "Fix mistakes with Backspace: off, the cursor waits on the missed key")
                         --
                         @setting_checkbox(Setting::FadeLegends, "Fade legends: the letters fade while you type well")
@@ -1312,11 +1347,42 @@ fn hide_gpu_help(_: On<PointerOut>, mut helps: Query<&mut Node, With<GpuHelp>>) 
     }
 }
 
+/// The time a glint takes to run over the stars and the name of a Legendary grade, the pause
+/// after it included.
+const SHINE_PERIOD: f32 = 2.8;
+
+/// The three stars and the name of a Legendary grade shine, the rarest grade: a glint of light
+/// runs over them from the left, and a halo of their indigo swells around each star as it
+/// passes.
+#[allow(clippy::type_complexity)]
+fn shine_legendary(
+    time: Res<Time>,
+    theme: Res<bevy::feathers::theme::UiTheme>,
+    mut stars: Query<(Entity, &GradeStar, &mut ImageNode), With<Shining>>,
+    mut names: Query<&mut TextColor, (With<GradeName>, With<Shining>)>,
+    mut commands: Commands,
+) {
+    use bevy::color::Mix;
+    let base = theme.color(&tokens::GRADE_LEGENDARY);
+    let bright = base.mix(&Color::WHITE, 0.65);
+    // The glint goes from before the first star to past the name, then rests.
+    let at = (time.elapsed_secs() % SHINE_PERIOD) / SHINE_PERIOD * 7.0 - 1.0;
+    let glint = |x: f32| (-((at - x) / 0.7).powi(2)).exp();
+    for (entity, GradeStar(i), mut image) in &mut stars {
+        let k = glint(*i as f32);
+        image.color = base.mix(&bright, k);
+        commands.entity(entity).insert(BoxShadow::new(base.with_alpha(0.35 + 0.4 * k), px(0), px(0), px(-2.0 + 5.0 * k), px(12.0 + 8.0 * k)));
+    }
+    for mut color in &mut names {
+        color.0 = base.mix(&bright, glint(3.6));
+    }
+}
+
 /// A star of the grade at the end of an exercise.
 fn grade_star(i: usize) -> impl Scene {
     bsn! {
         @crate::icons::icon(crate::icons::Icon::StarEmpty)
-        Node { width: px(32), height: px(32) }
+        Node { width: px(32), height: px(32), border_radius: BorderRadius::all(percent(50)) }
         GradeStar({i})
     }
 }
@@ -2039,6 +2105,17 @@ fn sync_selects(
     }
 }
 
+fn on_difficulty_change(change: On<ValueChange<Entity>>, options: Query<&OptionIndex>, mut progress: ResMut<Progress>, mut focus: ResMut<InputFocus>) {
+    if let Ok(option) = options.get(change.value)
+        && let Some(difficulty) = crate::difficulty::Difficulty::ALL.get(option.0)
+    {
+        progress.difficulty = *difficulty;
+        crate::difficulty::set_current(*difficulty);
+        progress.save();
+    }
+    release_focus(&mut focus);
+}
+
 fn on_switch_change(change: On<ValueChange<Entity>>, options: Query<&OptionIndex>, mut progress: ResMut<Progress>, mut focus: ResMut<InputFocus>) {
     if let Ok(option) = options.get(change.value)
         && let Some(switch) = crate::sounds::Switch::ALL.get(option.0)
@@ -2432,8 +2509,9 @@ fn show_pause(
         if node.display != display {
             node.display = display;
         }
-        // Frosted: the window's own color, the text and the keys show through faintly.
-        let frost = theme.color(&feathers_tokens::WINDOW_BG).with_alpha(0.88);
+        // Frosted: the window's own color, the text and the keys show through faintly, the
+        // green Enter on the keyboard enough to be seen.
+        let frost = theme.color(&feathers_tokens::WINDOW_BG).with_alpha(0.82);
         if background.0 != frost {
             background.0 = frost;
         }
@@ -2818,7 +2896,7 @@ pub fn spawn_keycap(
 ) -> Entity {
     let name = match c {
         ' ' => "Space".to_string(),
-        crate::klavaro::UPSYM => "Enter".to_string(),
+        crate::klavaro::UPSYM => "Enter ⏎".to_string(),
         c => c.to_string(),
     };
     let finger = layout.locate(c).map_or(tokens::KEY_BORDER, |at| crate::keyboard::stripe_token(&layout.keys[at.key]));
@@ -3118,10 +3196,9 @@ fn update_live_stats(
         let correct = tutor.n_touchs.saturating_sub(tutor.n_errors);
         let wpm = if elapsed > 0.5 { 12.0 * correct as f64 / elapsed } else { 0.0 };
         let mut text = format!("{wpm:.0} wpm");
+        // The errors to erase show on the keyboard, its Backspace green.
         if tutor.query == TutorQuery::Start {
             text = "Type the first character to start".into();
-        } else if tutor.retro_pos > 0 {
-            text.push_str("  ·  ⌫ fix the errors");
         }
         let progress = if tutor.text.is_empty() { 0.0 } else { 100.0 * tutor.cursor as f32 / tutor.text.len() as f32 };
         (text, if tutor.query == TutorQuery::End { 100.0 } else { progress })
@@ -3193,9 +3270,15 @@ fn update_message(
         set(&mut text, &summary.title);
         commands.entity(entity).insert(ThemeTextColor(summary.tone.clone()));
     }
+    let legendary = summary.grade == Some(crate::lessons::Grade::Legendary);
     for (entity, mut text) in &mut texts.p1() {
         set(&mut text, summary.grade.map_or("", crate::lessons::Grade::name));
         commands.entity(entity).insert(ThemeTextColor(summary.tone.clone()));
+        if legendary {
+            commands.entity(entity).insert(Shining);
+        } else {
+            commands.entity(entity).remove::<Shining>();
+        }
     }
     for mut node in &mut texts.p2() {
         show(&mut node, summary.grade.is_some());
@@ -3209,6 +3292,11 @@ fn update_message(
             icon.0 = wanted;
         }
         commands.entity(entity).insert(IconTint(if gained { summary.tone.clone() } else { feathers_tokens::TEXT_DIM }));
+        if legendary {
+            commands.entity(entity).insert(Shining);
+        } else {
+            commands.entity(entity).remove::<(Shining, BoxShadow)>();
+        }
     }
     for (mut text, mut node) in &mut texts.p3() {
         set(&mut text, summary.record.as_deref().unwrap_or_default());
@@ -3258,7 +3346,7 @@ fn summary(exercise: &Exercise) -> Summary {
         return Summary::default();
     };
     let mode = exercise.mode;
-    let grade = crate::lessons::Grade::of(results.accuracy, crate::game::goal(mode));
+    let grade = crate::lessons::Grade::of_result(results.accuracy, results.velocity, mode, crate::history::lesson_key(exercise), crate::difficulty::current());
     let what = match mode {
         ExerciseMode::Basic if exercise.words => format!("Words of lesson {}", exercise.lesson),
         ExerciseMode::Basic => format!("Lesson {}", exercise.lesson),
@@ -3664,7 +3752,7 @@ mod tests {
     use crate::progress::Session;
 
     fn session(mode: ExerciseMode, lesson: Option<usize>, accuracy: f64, finished_at: u64) -> Session {
-        Session { elapsed: 60.0, mode, lesson, accuracy, velocity: 20.0, fluidness: 80.0, finished_at, quality: None }
+        Session { elapsed: 60.0, mode, lesson, accuracy, velocity: 20.0, fluidness: 80.0, finished_at, quality: None, difficulty: Default::default() }
     }
 
     #[test]

@@ -347,13 +347,19 @@ fn play_cues(
     }
 }
 
-/// The advice of the coach (the auto shift) as a badge over the text, for 2.5 seconds.
+/// The arrow of the shift key on the badge of an advice, for the auto shift only.
+#[derive(Component)]
+struct AdviceIcon;
+
+/// The advice of the coach (the auto shift, Hardcore) as a badge over the text, for 2.5 seconds.
 fn show_advice(
     coach: Res<Coach>,
     time: Res<Time<Real>>,
     area: Query<Entity, With<ExerciseArea>>,
     mut badges: Query<(&mut AdviceBadge, &mut Node)>,
     mut texts: Query<&mut Text>,
+    mut icons: Query<&mut Node, (With<AdviceIcon>, Without<AdviceBadge>)>,
+    asset_server: Res<AssetServer>,
     mut commands: Commands,
 ) {
     let now = time.elapsed_secs_f64();
@@ -370,19 +376,34 @@ fn show_advice(
                     padding: UiRect::axes(px(14), px(6)),
                     border_radius: BorderRadius::all(px(8)),
                     display: Display::None,
+                    align_items: AlignItems::Center,
+                    column_gap: px(10),
                     ..default()
                 },
-                ThemeBackgroundColor(tokens::KEY_SHIFT),
+                ThemeBackgroundColor(tokens::ADVICE_BG),
                 GlobalZIndex(40),
                 Pickable::IGNORE,
                 ChildOf(area),
             ))
             .id();
+        // The arrow of the shift key, drawn at the size of the text.
+        commands.spawn((
+            Node { width: px(20), height: px(20), ..default() },
+            ImageNode::default(),
+            crate::icons::IconNode(crate::icons::Icon::Shift),
+            crate::icons::IconTint(tokens::ADVICE_TEXT),
+            AdviceIcon,
+            ChildOf(badge),
+        ));
         let text = commands
             .spawn((
                 Text::new(""),
-                TextFont { font_size: FontSize::Px(20.0), ..default() },
-                ThemeTextColor(tokens::KEY_TEXT_ON_HINT),
+                TextFont {
+                    font: bevy::text::FontSource::Handle(asset_server.load(bevy::feathers::constants::fonts::REGULAR)),
+                    font_size: FontSize::Px(20.0),
+                    ..default()
+                },
+                ThemeTextColor(tokens::ADVICE_TEXT),
                 ChildOf(badge),
             ))
             .id();
@@ -394,11 +415,17 @@ fn show_advice(
             if badge.shown_until != *until {
                 badge.shown_until = *until;
                 if let Ok(mut text) = texts.get_mut(badge.text) {
-                    text.0 = format!("⇧  {message}");
+                    text.0.clone_from(message);
                 }
             }
             if node.display != Display::Flex {
                 node.display = Display::Flex;
+            }
+            let icon = if coach.flash_shift { Display::Flex } else { Display::None };
+            for mut node in &mut icons {
+                if node.display != icon {
+                    node.display = icon;
+                }
             }
         }
         None => {

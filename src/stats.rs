@@ -360,7 +360,7 @@ pub fn days(progress: &Progress, subject: Subject) -> BTreeMap<u64, Day> {
         let day = days.entry(day_of(session.finished_at)).or_default();
         day.seconds += session.elapsed;
         day.exercises += 1;
-        day.passed |= session.accuracy >= crate::game::goal(session.mode);
+        day.passed |= session.accuracy >= crate::game::goal_at(session.mode, session.difficulty);
     }
     days
 }

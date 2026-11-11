@@ -3,7 +3,9 @@
 //! shows its craft (keys in the colors of their fingers, two hanzi, a word in Spencerian
 //! script), its points (a lesson Good 1, Great 2, Legendary 3) and a bar in three parts, one per
 //! grade, each filling like a vial with the lessons that reached it; the settings and the stats
-//! their icon. It opens at the start and with the house of the toolbar, see
+//! their icon. The touch typing and the hanzi rows end with a second card, their game of
+//! Survivor (see [`crate::survivor`]): its hero, its best time and the same bar, filled by the
+//! best time to the grades' times. It opens at the start and with the house of the toolbar, see
 //! [`crate::ui::Panel::Home`]; the settings and the stats opened from it come back to it.
 use bevy::asset::RenderAssetUsages;
 use bevy::feathers::theme::{ThemeBackgroundColor, UiTheme};
@@ -14,7 +16,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use tiny_skia::{LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
 use crate::game::{ActiveLayout, Grid, NewExercise};
-use crate::lessons::{Grade, Points};
+use crate::lessons::Grade;
 use crate::progress::{ExerciseMode, Progress, Subject};
 use crate::theme::tokens;
 use crate::ui::Panel;
@@ -30,8 +32,18 @@ struct HomeColumn;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Entry {
     Subject(Subject),
+    Survivor(crate::survivor::Kind),
     Settings,
     Stats,
+}
+
+/// The game of Survivor of a subject, its card beside the subject's.
+fn survivor_of(subject: Subject) -> Option<crate::survivor::Kind> {
+    match subject {
+        Subject::Typing => Some(crate::survivor::Kind::Typing),
+        Subject::Hanzi => Some(crate::survivor::Kind::Hanzi),
+        Subject::Penmanship => None,
+    }
 }
 
 /// A panel opened from the main menu: closed, the main menu comes back.
@@ -77,7 +89,7 @@ pub fn overlay() -> impl Scene {
         Children [
             Node {
                 width: percent(100),
-                max_width: px(760),
+                max_width: px(1000),
                 height: percent(100),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(12),
@@ -140,6 +152,7 @@ fn fill_home(
     theme: Res<UiTheme>,
     asset_server: Res<AssetServer>,
     mut script: ResMut<ScriptImage>,
+    heroes: Res<crate::survivor::Heroes>,
     mut images: ResMut<Assets<Image>>,
     overlays: Query<Entity, With<HomeColumn>>,
     mut commands: Commands,
@@ -157,31 +170,45 @@ fn fill_home(
         font_size: FontSize::Px(size),
         ..default()
     };
-    let entries = Subject::ALL.map(Entry::Subject).into_iter().chain([Entry::Settings, Entry::Stats]);
+    // The rows, each with its cards: a subject and its game of Survivor share one.
+    let rows: Vec<Vec<Entry>> = Subject::ALL
+        .into_iter()
+        .map(|s| std::iter::once(Entry::Subject(s)).chain(survivor_of(s).map(Entry::Survivor)).collect())
+        .chain([vec![Entry::Settings], vec![Entry::Stats]])
+        .collect();
     for root in &overlays {
         commands.entity(root).despawn_children();
-        for entry in entries.clone() {
+        for cards in &rows {
+            // The subjects take more of the height than the settings and the stats.
+            let grow = if matches!(cards[0], Entry::Subject(_)) { 1.0 } else { 0.6 };
+            let line = commands
+                .spawn((
+                    Node { flex_grow: grow, flex_basis: px(0), min_height: px(64), flex_direction: FlexDirection::Row, column_gap: px(12), ..default() },
+                    Pickable::IGNORE,
+                    ChildOf(root),
+                ))
+                .id();
+        for &entry in cards {
             let last = entry == Entry::Subject(progress.mode.subject());
             let rest = theme.color(&if last { tokens::CURSOR } else { tokens::KEY_BORDER });
-            // The subjects take more of the height than the settings and the stats.
-            let grow = if matches!(entry, Entry::Subject(_)) { 1.0 } else { 0.6 };
+            // A game of Survivor: the smaller card at the right.
+            let (grow, gap) = if matches!(entry, Entry::Survivor(_)) { (0.62, 14.0) } else { (1.0, 24.0) };
             let row = commands
                 .spawn((
                     Node {
                         flex_grow: grow,
                         flex_basis: px(0),
-                        min_height: px(64),
                         flex_direction: FlexDirection::Row,
                         align_items: AlignItems::Center,
-                        column_gap: px(24),
-                        padding: UiRect::axes(px(24), px(8)),
+                        column_gap: px(gap),
+                        padding: UiRect::axes(px(gap), px(8)),
                         border: UiRect::all(px(2)),
                         border_radius: BorderRadius::all(px(14)),
                         ..default()
                     },
                     BackgroundColor(theme.color(&tokens::KEY_BG)),
                     BorderColor::all(rest),
-                    ChildOf(root),
+                    ChildOf(line),
                 ))
                 .id();
             let hover = theme.color(&tokens::CURSOR);
@@ -203,8 +230,12 @@ fn fill_home(
                           mut panel: ResMut<Panel>,
                           mut from: ResMut<FromHome>,
                           mut tab: ResMut<crate::ui::SettingsTab>,
-                          mut new_exercise: MessageWriter<NewExercise>| {
+                          mut new_exercise: MessageWriter<NewExercise>,
+                          mut starts: MessageWriter<crate::survivor::StartSurvivor>| {
                         match entry {
+                            Entry::Survivor(kind) => {
+                                starts.write(crate::survivor::StartSurvivor(kind));
+                            }
                             Entry::Subject(subject) => {
                                 enter(&mut progress, subject);
                                 progress.save();
@@ -224,9 +255,10 @@ fn fill_home(
                     },
                 );
             // The craft or the icon, in a box of its own at the left.
+            let emblem_width = if matches!(entry, Entry::Survivor(_)) { 84.0 } else { EMBLEM_WIDTH };
             let emblem = commands
                 .spawn((
-                    Node { width: px(EMBLEM_WIDTH), flex_shrink: 0.0, justify_content: JustifyContent::Center, align_items: AlignItems::Center, column_gap: px(5), ..default() },
+                    Node { width: px(emblem_width), flex_shrink: 0.0, justify_content: JustifyContent::Center, align_items: AlignItems::Center, column_gap: px(5), ..default() },
                     Pickable::IGNORE,
                     ChildOf(row),
                 ))
@@ -254,6 +286,19 @@ fn fill_home(
                         ChildOf(emblem),
                     ));
                 }
+                Entry::Survivor(kind) => {
+                    let (image, tint) = match kind {
+                        crate::survivor::Kind::Typing => (heroes.marine.clone(), Color::WHITE),
+                        crate::survivor::Kind::Hanzi => (heroes.warrior.clone(), theme.color(&feathers_tokens::TEXT_MAIN)),
+                    };
+                    commands.spawn((
+                        Node { width: px(84), height: px(84), ..default() },
+                        ImageNode { image, color: tint, ..default() },
+                        UiTransform { rotation: Rot2::degrees(-30.0), ..default() },
+                        Pickable::IGNORE,
+                        ChildOf(emblem),
+                    ));
+                }
                 Entry::Settings | Entry::Stats => {
                     let icon = if entry == Entry::Settings { crate::icons::Icon::Settings } else { crate::icons::Icon::Stats };
                     commands.spawn((
@@ -271,6 +316,7 @@ fn fill_home(
                 .id();
             let name = match entry {
                 Entry::Subject(subject) => subject.name(),
+                Entry::Survivor(_) => "Survivor",
                 Entry::Settings => "Settings",
                 Entry::Stats => "Stats",
             };
@@ -285,8 +331,21 @@ fn fill_home(
                     Pickable::IGNORE,
                     ChildOf(text),
                 ));
-                spawn_vials(&mut commands, text, &points, &theme);
+                let shares = std::array::from_fn(|tier| if points.lessons == 0 { 0.0 } else { points.tiers[tier] as f32 / points.lessons as f32 });
+                spawn_vials(&mut commands, text, shares, &theme);
             }
+            if let Entry::Survivor(kind) = entry {
+                let best = crate::survivor::best(&progress, kind);
+                let line = match best {
+                    Some(r) => format!("Best {}, {}.", crate::survivor::clock(r.seconds), r.difficulty.name()),
+                    None => format!("Hold out as the {}.", kind.hero()),
+                };
+                commands.spawn((Text::new(line), font(false, 15.0), TextColor(theme.color(&feathers_tokens::TEXT_DIM)), Pickable::IGNORE, ChildOf(text)));
+                let seconds = best.map_or(0.0, |r| r.seconds);
+                let shares = crate::survivor::GRADE_SECONDS.map(|s| (seconds / s).min(1.0) as f32);
+                spawn_vials(&mut commands, text, shares, &theme);
+            }
+        }
         }
     }
 }
@@ -295,12 +354,12 @@ fn fill_home(
 const EMBLEM_WIDTH: f32 = 220.0;
 
 /// The bar of the points: a part per grade, a faint vial each, filled with the share of the
-/// lessons that reached the grade.
-fn spawn_vials(commands: &mut Commands, parent: Entity, points: &Points, theme: &UiTheme) {
+/// lessons that reached the grade (of the way to its time, for Survivor).
+fn spawn_vials(commands: &mut Commands, parent: Entity, shares: [f32; 3], theme: &UiTheme) {
     let bar = commands.spawn((Node { flex_direction: FlexDirection::Row, column_gap: px(4), ..default() }, Pickable::IGNORE, ChildOf(parent))).id();
     for (tier, grade) in [Grade::Good, Grade::Great, Grade::Legendary].into_iter().enumerate() {
         let color = theme.color(&grade.token());
-        let share = if points.lessons == 0 { 0.0 } else { points.tiers[tier] as f32 / points.lessons as f32 };
+        let share = shares[tier];
         let vial = commands
             .spawn((
                 Node { flex_grow: 1.0, flex_basis: px(0), height: px(12), border_radius: BorderRadius::all(px(6)), overflow: Overflow::clip(), ..default() },

@@ -80,9 +80,19 @@ pub struct Exercise {
     pub trend: Option<[f64; 3]>,
 }
 
-/// The accuracy to pass an exercise, Klavaro's goals: the basic course unlocks the next lesson
-/// at 95%.
+/// The accuracy to pass an exercise at the difficulty in play, see [`goal_at`].
 pub fn goal(mode: ExerciseMode) -> f64 {
+    goal_at(mode, crate::difficulty::current())
+}
+
+/// The accuracy to pass an exercise at a difficulty: Klavaro's goals on Normal (the basic
+/// course unlocks the next lesson at 95%), scaled by [`crate::difficulty::Difficulty::accuracy`].
+pub fn goal_at(mode: ExerciseMode, difficulty: crate::difficulty::Difficulty) -> f64 {
+    difficulty.accuracy(normal_goal(mode))
+}
+
+/// The accuracy to pass an exercise on Normal.
+fn normal_goal(mode: ExerciseMode) -> f64 {
     match mode {
         ExerciseMode::Basic | ExerciseMode::Layers | ExerciseMode::Review => klavaro::basic::GOAL_ACCURACY,
         ExerciseMode::Adaptability => 98.0,
@@ -95,6 +105,37 @@ pub fn goal(mode: ExerciseMode) -> f64 {
         ExerciseMode::Hanzi => 95.0,
         ExerciseMode::Penmanship => 75.0,
     }
+}
+
+/// The words per minute of the first basic lesson at Legendary; the last one asks for the
+/// average typist, [`crate::history::AVERAGE_WPM`].
+pub const FIRST_LESSON_WPM: f64 = 20.0;
+/// The layer lessons, the symbols and the numbers, slower to reach: from the first lesson's
+/// speed up to this one, 2 wpm more a lesson.
+pub const LAYER_LESSONS_WPM: f64 = 40.0;
+/// The finger drills and the warm-up, a few keys: one speed.
+pub const DRILL_WPM: f64 = 30.0;
+
+/// The words per minute of a Legendary grade, the green line of the speed chart: it grows with
+/// the lessons of the courses, from [`FIRST_LESSON_WPM`] to the average typist at the last basic
+/// lesson; the exercises of real text ask for the average typist. The shortcuts, the hanzi and
+/// the penmanship are not timed.
+pub fn speed_goal(mode: ExerciseMode, lesson: Option<usize>) -> Option<f64> {
+    speed_goal_at(mode, lesson, crate::difficulty::current())
+}
+
+/// [`speed_goal`] at a difficulty, scaled by [`crate::difficulty::Difficulty::speed`].
+pub fn speed_goal_at(mode: ExerciseMode, lesson: Option<usize>, difficulty: crate::difficulty::Difficulty) -> Option<f64> {
+    let average = crate::history::AVERAGE_WPM;
+    let nth = lesson.unwrap_or(1).max(1) as f64 - 1.0;
+    let wpm = match mode {
+        ExerciseMode::Basic => FIRST_LESSON_WPM + (average - FIRST_LESSON_WPM) * nth / (klavaro::N_BASIC_LESSONS - 1) as f64,
+        ExerciseMode::Layers => (FIRST_LESSON_WPM + 2.0 * nth).min(LAYER_LESSONS_WPM),
+        ExerciseMode::Fingers | ExerciseMode::BounceLeft | ExerciseMode::BounceRight | ExerciseMode::Review => DRILL_WPM,
+        _ if mode.is_typing() => average,
+        _ => return None,
+    };
+    Some(difficulty.speed(wpm).round())
 }
 
 /// The keys shown in red after a failed exercise.
@@ -116,8 +157,10 @@ pub struct Coach {
     /// passed, 0 once it is Legendary, the keys typed still light up. See [`legend_cap`].
     pub legend_cap: f32,
     pub last_touch: f64,
-    /// A word of advice above the keyboard, until the time given.
+    /// A word of advice over the text, until the time given.
     pub flash: Option<(String, f64)>,
+    /// The advice is about the auto shift: the badge shows the arrow of the shift key.
+    pub flash_shift: bool,
 }
 
 impl Coach {
@@ -225,6 +268,7 @@ impl Plugin for GamePlugin {
             always_show: false,
             legend_cap: 1.0,
             flash: None,
+            flash_shift: false,
             last_touch: 0.0,
         };
         app.insert_resource(exercise)
@@ -382,8 +426,7 @@ fn lesson_grade(progress: &Progress, exercise: &Exercise) -> Option<crate::lesso
         _ => None,
     };
     let sessions = progress.layouts.get(progress.layout.key())?.sessions.iter();
-    let best = sessions.filter(|s| s.mode == exercise.mode && s.lesson == key).map(|s| s.accuracy).reduce(f64::max)?;
-    crate::lessons::Grade::of(best, goal(exercise.mode))
+    crate::lessons::best_grade(sessions.filter(|s| s.lesson == key), exercise.mode)
 }
 
 /// The keys of a warm-up, at least three with enough touches.
@@ -526,6 +569,10 @@ fn read_keys(
             }
             continue;
         }
+        // A game of Survivor reads the keys itself, Esc pauses it.
+        if *panel == crate::ui::Panel::Survivor {
+            continue;
+        }
         // F1 opens and closes the help, Esc closes the help and the settings, they take the
         // other keys.
         let open = *panel != crate::ui::Panel::None;
@@ -630,6 +677,7 @@ fn handle_typing(
         let exercise = &mut *exercise;
         let current = progress.current();
         let expected = exercise.tutor.expected();
+        let mut hardcore_failed = false;
         let outcome = exercise.tutor.process_touch(c, now, &mut current.klavaro, &grid.0);
         let result = match outcome {
             Outcome::Correct { expected, touch_time } => {
@@ -661,8 +709,12 @@ fn handle_typing(
                         };
                         if let Some(advice) = advice {
                             coach.flash = Some((advice, now + 2.5));
+                            coach.flash_shift = true;
                         }
                     }
+                }
+                if first && crate::difficulty::current().one_error_fails() {
+                    hardcore_failed = true;
                 }
                 TouchResult::Wrong
             }
@@ -683,6 +735,13 @@ fn handle_typing(
             result,
             shake: result == TouchResult::Wrong,
         });
+        // Hardcore: the first wrong key fails the exercise, it starts over, not logged.
+        if hardcore_failed {
+            coach.flash = Some(("Hardcore: one wrong key, the exercise starts over".into(), now + 2.5));
+            coach.flash_shift = false;
+            new_exercise.write_default();
+            break;
+        }
         if outcome == Outcome::Finished {
             finish(exercise, &mut progress, &layout.0);
             progress.save();
@@ -769,6 +828,7 @@ fn finish(exercise: &mut Exercise, progress: &mut Progress, layout: &Layout) {
             finished_at: now_unix_seconds(),
             elapsed: results.elapsed,
             quality: None,
+            difficulty: crate::difficulty::current(),
         });
         return;
     }
@@ -801,12 +861,12 @@ fn finish(exercise: &mut Exercise, progress: &mut Progress, layout: &Layout) {
             ));
         }
     }
-    if mode == ExerciseMode::Basic && results.accuracy >= klavaro::basic::GOAL_ACCURACY {
+    if mode == ExerciseMode::Basic && results.accuracy >= goal(mode) {
         // The words of the lesson come next, when it has some.
         progress.words_of = Some(exercise.lesson);
     }
     let current = progress.current();
-    if mode == ExerciseMode::Basic && results.accuracy >= klavaro::basic::GOAL_ACCURACY {
+    if mode == ExerciseMode::Basic && results.accuracy >= goal(mode) {
         current.basic_lesson = (exercise.lesson + 1).min(N_BASIC_LESSONS);
         current.basic_unlocked = current.basic_unlocked.max(current.basic_lesson);
     }
@@ -832,6 +892,7 @@ fn finish(exercise: &mut Exercise, progress: &mut Progress, layout: &Layout) {
             finished_at: now_unix_seconds(),
             elapsed: results.elapsed,
             quality: None,
+            difficulty: crate::difficulty::current(),
         });
     }
 }

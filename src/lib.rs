@@ -4,6 +4,7 @@ use bevy::prelude::*;
 
 pub mod background;
 pub mod course;
+pub mod difficulty;
 pub mod drills;
 pub mod effects;
 pub mod game;
@@ -25,6 +26,7 @@ pub mod quotes;
 pub mod shortcuts;
 pub mod sounds;
 pub mod stats;
+pub mod survivor;
 pub mod theme;
 pub mod ui;
 pub mod zmk;
@@ -49,7 +51,8 @@ impl Plugin for ClaudralingoPlugin {
             (hanzi::HanziPlugin, penmanship::PenmanshipPlugin, icons::IconsPlugin, print::PrintPlugin),
             stats::StatsPlugin,
             (home::HomePlugin, history::HistoryPlugin),
-            sounds::SoundsPlugin,
-        ));
+            (sounds::SoundsPlugin, survivor::SurvivorPlugin),
+        ))
+        .add_systems(PreUpdate, difficulty::follow);
     }
 }

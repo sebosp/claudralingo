@@ -80,6 +80,7 @@ pub enum KeyRole {
     Target,
     Shift,
     Hold,
+    /// Backspace while there are errors to erase, green: the next key to press.
     Erase,
     /// Missed in a failed exercise.
     Missed,
@@ -92,7 +93,9 @@ impl KeyRole {
             KeyRole::Target => (tokens::KEY_TARGET, tokens::KEY_TEXT_ON_HINT),
             KeyRole::Shift => (tokens::KEY_SHIFT, tokens::KEY_TEXT_ON_HINT),
             KeyRole::Hold => (tokens::KEY_HOLD, tokens::KEY_TEXT_ON_HINT),
-            KeyRole::Erase | KeyRole::Missed => (tokens::KEY_ERASE, tokens::KEY_TEXT_ON_HINT),
+            // Backspace is the next key to press, it corrects the error: green as any next key.
+            KeyRole::Erase => (tokens::KEY_TARGET, tokens::KEY_TEXT_ON_HINT),
+            KeyRole::Missed => (tokens::KEY_ERASE, tokens::KEY_TEXT_ON_HINT),
         }
     }
 }
@@ -475,7 +478,6 @@ fn update_hints(
     layout: Res<ActiveLayout>,
     theme: Res<UiTheme>,
     time: Res<Time>,
-    real: Res<Time<Real>>,
     mut view: ResMut<KeyboardView>,
     mut materials: ResMut<Assets<KeyMaterial>>,
     mut caps: Query<&mut KeyCap>,
@@ -552,6 +554,17 @@ fn update_hints(
     for modifier in &armed {
         for key in layout.find_special(*modifier) {
             force(&mut roles, key);
+        }
+    }
+    // A pause: Enter goes on, green as the next key, the keys it needs held with it.
+    if exercise.paused && exercise.tutor.query != TutorQuery::End {
+        roles.iter_mut().for_each(|role| *role = KeyRole::Idle);
+        in_plan.iter_mut().for_each(|k| *k = false);
+        if let Some(plan) = layout.plan(Target::Char(UPSYM)) {
+            for key in plan.keys() {
+                roles[key] = if key == plan.key { KeyRole::Target } else { KeyRole::Hold };
+                forced[key] = true;
+            }
         }
     }
     // After a failed exercise, the most missed keys in red, on any layer.
@@ -649,10 +662,8 @@ fn update_hints(
         view.review = review;
     }
 
-    let flash = coach.flash.as_ref().filter(|(_, until)| real.elapsed_secs_f64() < *until);
-    let instructions = if let Some((advice, _)) = flash {
-        advice.clone()
-    } else if let Some(hint) = layer_hint {
+    // The advice of the coach is a badge over the text, see `sounds::show_advice`.
+    let instructions = if let Some(hint) = layer_hint {
         hint
     } else if !armed.is_empty() {
         let names: Vec<String> = armed.iter().map(|m| m.name(names)).collect();

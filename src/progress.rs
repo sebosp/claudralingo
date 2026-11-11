@@ -200,6 +200,9 @@ pub struct Session {
     /// The hanzi: how close the strokes were to the target, in percent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<f64>,
+    /// The level it was played at, its grade follows it; Normal before the setting existed.
+    #[serde(default, skip_serializing_if = "crate::difficulty::Difficulty::is_normal")]
+    pub difficulty: crate::difficulty::Difficulty,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -353,6 +356,10 @@ pub struct Progress {
     /// Draws on the discrete GPU instead of the integrated one, from the next start. Off, a laptop's
     /// battery lasts longer.
     pub discrete_gpu: bool,
+    /// The requirements of the exercises, see [`crate::difficulty`].
+    pub difficulty: crate::difficulty::Difficulty,
+    /// The games of Survivor, the longest of each, see [`crate::survivor`].
+    pub survivor: Vec<crate::survivor::Record>,
     pub layouts: BTreeMap<String, LayoutProgress>,
     /// The basic lesson whose drill was just passed: its real words come next, see
     /// [`crate::game::basic_words`]. Not saved, a new start begins with the next drill.
@@ -440,6 +447,8 @@ impl Default for Progress {
             compact: cfg!(any(target_os = "android", target_os = "ios")),
             fix_with_backspace: true,
             discrete_gpu: false,
+            difficulty: crate::difficulty::Difficulty::Normal,
+            survivor: Vec::new(),
             layouts: BTreeMap::new(),
             words_of: None,
         }
@@ -468,6 +477,7 @@ impl Progress {
             layout.layer_unlocked = layout.layer_unlocked.max(layout.layer_lesson);
         }
         crate::layout::set_custom_keymap(progress.custom_keymap.clone());
+        crate::difficulty::set_current(progress.difficulty);
         progress
     }
 

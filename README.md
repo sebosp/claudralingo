@@ -286,7 +286,7 @@ keymap away, see `corne36` in `src/layout.rs`.
 ## At the end of an exercise
 
 A wrong key moves on, the keys typed after it stay red until Backspace brings the cursor back
-to the last right character: the motion to learn on a Corne. A slip is one error, however many
+to the last right character (Backspace lights up green, the next key to press): the motion to learn on a Corne. A slip is one error, however many
 keys follow it. Settings, "Fix mistakes with Backspace" off: the cursor waits on the missed key
 instead. At the end, the bar at the top shows the
 words per minute, the accuracy and the fluidness, with ▲ (better), ▼ (worse) or ● (the same)
@@ -305,6 +305,22 @@ of the moment are in the help (F1): Enter, Backspace, Tab, ← → for the lesso
 first key and at the end: hit by mistake in the middle of an exercise (they sit under the letters
 on the small keyboards) they would throw it away; the ‹ › buttons work at any time. While a wrong key waits for Backspace the line
 of the first error stays on the screen, also a wrong key on the ¶ at its end: it neither scrolls away nor closes.
+
+## Survivor and the difficulty
+
+The touch typing and the hanzi rows of the main menu end with a second card, **Survivor**:
+words walk from the edges of the screen to the player in the middle, a marine (English words)
+or an ink warrior (hanzi words, typed in pinyin without the tones; the pinyin shows under the
+words on Novice, once they come halfway on Normal, never on Hard). Type a word and press Enter
+to shoot it down; a word that reaches the player takes the shield, then the health. Esc pauses.
+The rate (words per minute) rises with the time and the words grow longer. A game is graded by
+the time survived: Good from 1:00, Great from 3:00, Legendary from 5:00. The rules are in
+[docs/survivor.md](docs/survivor.md).
+
+Settings, General, **Difficulty**: Novice, Normal, Hard and Hardcore scale the requirements
+(the speeds asked by a factor of 0.8, 1, 1.1 and 1.2, the errors allowed divided by it) and the
+pace of Survivor. Hardcore also fails an exercise at its first wrong key: it starts over. A
+session is graded at the difficulty it was played at. The numbers are in `src/difficulty.rs`.
 
 ## Lessons
 
