@@ -199,7 +199,7 @@ fn open_dialog(mut wanted: ResMut<OpenDialog>, mut incoming: ResMut<Incoming>, _
     if !std::mem::take(&mut wanted.0) {
         return;
     }
-    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
     if let Some(path) = rfd::FileDialog::new().add_filter("Guitar Pro", &["gp", "gpx", "gp5", "gp4", "gp3"]).pick_file()
         && let Ok(bytes) = std::fs::read(&path)
     {
@@ -211,14 +211,14 @@ fn open_dialog(mut wanted: ResMut<OpenDialog>, mut incoming: ResMut<Incoming>, _
         let _ = &mut incoming;
         web::pick();
     }
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         let _ = &mut incoming;
     }
 }
 
 /// Whether the platform has the open dialog.
-pub const HAS_DIALOG: bool = cfg!(not(target_os = "android"));
+pub const HAS_DIALOG: bool = cfg!(not(any(target_os = "android", target_os = "ios")));
 
 #[cfg(not(target_arch = "wasm32"))]
 mod web {
