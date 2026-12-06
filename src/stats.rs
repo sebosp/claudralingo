@@ -402,7 +402,7 @@ fn fill(
     let now = now_unix_seconds();
     let today = day_of(now);
     let subject = progress.mode.subject();
-    let typing = subject == Subject::Typing;
+    let typing = subject.is_typed();
     let days = days(&progress, subject);
     let goal = progress.daily_goal_minutes;
     let minutes = days.get(&today).map_or(0.0, |d| d.seconds / 60.0);
@@ -719,9 +719,9 @@ fn readout(
     let i = ((x * (values.len() - 1) as f32).round().max(0.0) as usize).min(values.len() - 1);
     let (y, m, d) = civil(days.first + i as u64);
     let value = match values[i] {
-        Some(v) if *chart == 0 && days.subject == Subject::Typing => format!("{v:.1} words per minute"),
+        Some(v) if *chart == 0 && days.subject.is_typed() => format!("{v:.1} words per minute"),
         Some(v) if *chart == 0 => format!("{v:.1}% stroke accuracy"),
-        Some(v) if days.subject == Subject::Typing => format!("{v:.1}% accuracy"),
+        Some(v) if days.subject.is_typed() => format!("{v:.1}% accuracy"),
         Some(v) => format!("{v:.1}% of the strokes right on the first try"),
         None => "no practice".into(),
     };

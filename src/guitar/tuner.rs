@@ -3,11 +3,11 @@
 //! needle shows how far the note to play is, sharp or flat, see [`Guide`].
 use bevy::prelude::*;
 
-use crate::audio::{Mic, MicStatus};
-use crate::music::{midi_name, midi_to_hz};
-use crate::screens::Expected;
-use crate::settings::Settings;
-use crate::ui::{Fonts, colors, label};
+use crate::guitar::audio::{Mic, MicStatus};
+use crate::guitar::music::{midi_name, midi_to_hz};
+use crate::guitar::screens::Expected;
+use crate::guitar::settings::Settings;
+use crate::guitar::ui::{Fonts, colors, label};
 
 /// The cents at the ends of the needle.
 const RANGE: f32 = 50.0;
@@ -97,6 +97,30 @@ struct TunerDetail;
 #[derive(Component)]
 struct TunerNeedle;
 
+/// An arrow around the note heard in a drill: `sharp` on the left (go down), flat on the right
+/// (go up), `step` 0 the closest to the note.
+#[derive(Component, Clone, Copy)]
+struct TunerArrow {
+    sharp: bool,
+    step: u8,
+}
+
+/// The arrows lit for a pitch `cents` from the note to play: none in tune, one a bit off, two up
+/// to a semitone, three further; on the side that points the way to go.
+pub fn arrows(cents: f32) -> (bool, u8) {
+    let off = cents.abs();
+    let lit = if off <= IN_TUNE {
+        0
+    } else if off <= CLOSE {
+        1
+    } else if off <= 100.0 {
+        2
+    } else {
+        3
+    };
+    (cents > 0.0 && lit > 0, lit)
+}
+
 pub struct TunerPlugin;
 
 impl Plugin for TunerPlugin {
@@ -163,7 +187,43 @@ pub fn spawn_tuner(parent: &mut ChildSpawnerCommands, fonts: &Fonts, against: Ag
                     Pickable::IGNORE,
                 ));
             });
-            t.spawn((label("", fonts.text(14.0), colors::dim()), TunerDetail));
+            // The frequency in the monospaced font: its digits change, its width does not.
+            t.spawn((label("", fonts.mono(14.0), colors::dim()), TunerDetail));
+        });
+}
+
+/// The tuner of a drill, in the middle of the screen: the note heard and its frequency between
+/// three arrows a side, lit by how far it is from the note to play (see [`arrows`]). The drill
+/// puts the note to play at its left; no words, the place says which is which.
+pub fn spawn_arrow_tuner(parent: &mut ChildSpawnerCommands, fonts: &Fonts, size: f32) {
+    parent
+        .spawn((
+            Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: px(14), flex_shrink: 0.0, ..default() },
+            TunerView { against: Against::Target },
+            Pickable::IGNORE,
+        ))
+        .with_children(|t| {
+            let arrow_side = |t: &mut ChildSpawnerCommands, sharp: bool| {
+                t.spawn((Node { flex_direction: FlexDirection::Row, column_gap: px(2), ..default() }, Pickable::IGNORE)).with_children(|side| {
+                    // From the outside in: the step 0 is next to the note.
+                    for k in 0..3u8 {
+                        let step = if sharp { 2 - k } else { k };
+                        side.spawn((label(if sharp { "‹" } else { "›" }, fonts.bold(size), colors::locked()), TunerArrow { sharp, step }));
+                    }
+                });
+            };
+            arrow_side(t, true);
+            // The note and its frequency in a column of a fixed width, from its left: a sharp or
+            // a flat adds to the right of the letter, nothing moves.
+            t.spawn((
+                Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Start, width: px(size * 2.6), flex_shrink: 0.0, padding: UiRect::left(px(size * 0.2)), ..default() },
+                Pickable::IGNORE,
+            ))
+                .with_children(|c| {
+                    c.spawn((label("-", fonts.display(size), colors::dim()), TunerNote));
+                    c.spawn((label("", fonts.mono(16.0), colors::dim()), TunerDetail));
+                });
+            arrow_side(t, false);
         });
 }
 
@@ -189,16 +249,14 @@ pub fn read(pitch: f32, open: Option<&[i32]>) -> Reading {
     }
 }
 
-/// The reading of a pitch against the note to play: within a semitone the cents and the way to
-/// go, further the note heard instead.
+/// The reading of a pitch against the note to play, in a drill: the note heard (the closest
+/// one: A0, B0, C1), the needle at how far it is from the note to play (an octave forgiven, at
+/// the end of the scale further than that), and the frequency, nothing more.
 pub fn read_target(pitch: f32, target: i32) -> Reading {
     let hz = midi_to_hz(pitch);
-    match cents_from(pitch, target) {
-        Some(cents) => {
-            Reading { note: midi_name(target), cents, detail: format!("{hz:.1} Hz, {cents:+.0} cents: {}", Guide::of(cents).words()) }
-        }
-        None => read(pitch, None),
-    }
+    let diff = pitch - target as f32;
+    let cents = 100.0 * (diff - 12.0 * (diff / 12.0).round());
+    Reading { note: midi_name(pitch.round() as i32), cents, detail: format!("{hz:>7.2} Hz") }
 }
 
 /// To the closest open string, numbered from the highest as the guitarists do.
@@ -234,8 +292,10 @@ fn update(
     mut notes: Query<(&mut Text, &mut TextColor), (With<TunerNote>, Without<TunerDetail>)>,
     mut details: Query<&mut Text, (With<TunerDetail>, Without<TunerNote>)>,
     mut needles: Query<(&mut Node, &mut BackgroundColor), With<TunerNeedle>>,
+    mut arrow_texts: Query<(&TunerArrow, &mut TextColor), (Without<TunerNote>, Without<TunerDetail>)>,
 ) {
-    let Some(view) = views.iter().next() else {
+    // The tuner of a drill first: the one of the settings stays in its hidden panel.
+    let Some(view) = views.iter().find(|v| v.against == Against::Target).or_else(|| views.iter().next()) else {
         *smoothed = None;
         return;
     };
@@ -262,6 +322,8 @@ fn update(
             let color = Guide::of(r.cents).color();
             (r.note.clone(), r.detail.clone(), if fresh { color } else { color.with_alpha(0.5) })
         }
+        // In a drill the note to play beside it says enough.
+        (None, MicStatus::Listening) if view.against == Against::Target => ("-".into(), String::new(), colors::dim()),
         (None, MicStatus::Listening) => ("-".into(), "Play a note".into(), colors::dim()),
         (None, status) => ("-".into(), status.describe(), colors::dim()),
     };
@@ -269,7 +331,25 @@ fn update(
         if text.0 != note {
             text.0 = note.clone();
         }
-        text_color.0 = if reading.is_some() { colors::text() } else { colors::dim() };
+        text_color.0 = match &reading {
+            // In tune on the arrows: the green of a note played right.
+            Some(r) if view.against == Against::Target && Guide::of(r.cents) == Guide::InTune => colors::correct(),
+            Some(_) => colors::text(),
+            None => colors::dim(),
+        };
+    }
+    let (sharp, lit) = reading.as_ref().map_or((false, 0), |r| arrows(r.cents));
+    for (arrow, mut text_color) in &mut arrow_texts {
+        let on = arrow.sharp == sharp && arrow.step < lit;
+        let wanted = match (on, lit) {
+            (false, _) => colors::locked(),
+            (true, 1) => colors::retouched(),
+            (true, _) => colors::bad(),
+        };
+        let wanted = if fresh { wanted } else { wanted.with_alpha(0.5) };
+        if text_color.0 != wanted {
+            text_color.0 = wanted;
+        }
     }
     for mut text in &mut details {
         if text.0 != detail {
@@ -310,18 +390,30 @@ mod tests {
     }
 
     #[test]
+    fn the_arrows_point_the_way() {
+        assert_eq!(arrows(4.0), (false, 0));
+        // A bit flat: one arrow on the right, go up.
+        assert_eq!(arrows(-20.0), (false, 1));
+        assert_eq!(arrows(60.0), (true, 2));
+        // Another note, two semitones up: all three on the left.
+        assert_eq!(arrows(200.0), (true, 3));
+    }
+
+    #[test]
     fn against_the_target() {
-        // A fretless note halfway to the next fret: sharp, come down.
-        let r = read_target(45.5, 45);
+        // A note a little sharp: the note heard, the needle at the cents, the frequency only.
+        let r = read_target(45.2, 45);
         assert_eq!(r.note, "A2");
-        assert!((r.cents - 50.0).abs() < 0.01);
-        assert!(r.detail.ends_with("sharp, lower"));
+        assert!((r.cents - 20.0).abs() < 0.01);
+        assert_eq!(r.detail, format!("{:>7.2} Hz", midi_to_hz(45.2)));
         assert_eq!(Guide::of(-20.0), Guide::Close { sharp: false });
         assert_eq!(Guide::of(-20.0).words(), "a bit flat, a little higher");
         assert_eq!(Guide::of(4.0), Guide::InTune);
         // An octave off is forgiven, as the drills do; two semitones off is another note.
         assert!((cents_from(57.1, 45).expect("an octave up") - 10.0).abs() < 0.01);
         assert_eq!(cents_from(47.0, 45), None);
+        // Another note: its name, the needle at the end of the scale.
         assert_eq!(read_target(47.0, 45).note, "B2");
+        assert!((read_target(47.0, 45).cents - 200.0).abs() < 0.01);
     }
 }

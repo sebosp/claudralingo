@@ -2,6 +2,8 @@
 //! typed without a slip, a rising chord on a passed exercise and a falling "uh-oh" for a key
 //! held too long by the auto shift. And the key clicks (their own setting, off at first), in the
 //! sound of a blue, brown or red mechanical switch. They are synthesized at the start, no files.
+//! After a miss, the keys typed on while the slip waits for a fix are not clicks but a dull,
+//! low knock: the bell of the miss rings alone and is not covered by clicks that sound right.
 //!
 //! The advice of the auto shift is also shown over the text, where the eyes are while typing,
 //! not only above the keyboard.
@@ -124,6 +126,35 @@ fn click_samples(switch: Switch) -> Vec<f32> {
     samples
 }
 
+/// The keys typed on after a miss, still wrong: a muffled knock, low and short, softer than the
+/// clicks and far from the bell of the miss.
+fn stray_samples() -> Vec<f32> {
+    let n = (0.07 * SAMPLE_RATE as f32) as usize;
+    let mut samples = vec![0.0f32; n];
+    let mut seed = 0x2545_f491u32;
+    let mut low = 0.0f32;
+    for (i, sample) in samples.iter_mut().enumerate() {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        low += 0.05 * (seed as f32 / u32::MAX as f32 * 2.0 - 1.0 - low);
+        let attack = (t / 0.001).min(1.0);
+        // A thud of the felt and a short low ring falling in pitch, no bright part.
+        let ring = (std::f32::consts::TAU * (150.0 - 300.0 * t) * t).sin() * (-t / 0.018).exp();
+        *sample = attack * (0.8 * ring + 1.6 * low * (-t / 0.012).exp());
+    }
+    let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs())).max(1e-6);
+    let tail = (0.01 * SAMPLE_RATE as f32) as usize;
+    for (i, sample) in samples.iter_mut().enumerate() {
+        let fade = ((n - i) as f32 / tail as f32).min(1.0);
+        *sample *= STRAY_VOLUME * fade / peak;
+    }
+    samples
+}
+
+const STRAY_VOLUME: f32 = 0.16;
+
 #[derive(Resource)]
 struct Sounds {
     miss: Handle<AudioSource>,
@@ -133,6 +164,8 @@ struct Sounds {
     perfect: Handle<AudioSource>,
     /// The clicks, in the order of [`Switch::ALL`].
     clicks: Vec<Handle<AudioSource>>,
+    /// The keys typed on after a miss.
+    stray: Handle<AudioSource>,
 }
 
 impl Sounds {
@@ -196,6 +229,24 @@ fn synthesize(notes: &[Note], length: f32) -> Vec<f32> {
     samples
 }
 
+/// A plucked string at the pitch of the MIDI note (69 is A4 at 440 Hz), a WAV file: its
+/// harmonics, the higher ones softer and dying sooner, the low notes ringing longer.
+pub fn plucked_note(midi: i32) -> Vec<u8> {
+    plucked_samples(midi).1
+}
+
+/// The frequency and the WAV file of [`plucked_note`].
+fn plucked_samples(midi: i32) -> (f32, Vec<u8>) {
+    let frequency = 440.0 * 2f32.powf((midi - 69) as f32 / 12.0);
+    let ring = if frequency < 200.0 { 1.1 } else { 0.7 };
+    let partials = (1..=8)
+        .map(|k| k as f32)
+        .filter(|k| k * frequency < SAMPLE_RATE as f32 / 2.0)
+        .map(|k| Partial(k * frequency, 1.0 / k, ring / k.sqrt()))
+        .collect();
+    (frequency, wav(&synthesize(&[Note { start: 0.0, partials }], 1.6)))
+}
+
 /// A mono 16 bit WAV file of the samples.
 fn wav(samples: &[f32]) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
@@ -251,9 +302,11 @@ fn cue_samples(cue: Cue) -> Vec<f32> {
 
 fn make_sounds(mut sources: ResMut<Assets<AudioSource>>, mut commands: Commands) {
     let clicks = Switch::ALL.iter().map(|s| sources.add(AudioSource { bytes: Arc::from(wav(&click_samples(*s))) })).collect();
+    let stray = sources.add(AudioSource { bytes: Arc::from(wav(&stray_samples())) });
     let mut add = |cue| sources.add(AudioSource { bytes: Arc::from(wav(&cue_samples(cue))) });
     commands.insert_resource(Sounds {
         clicks,
+        stray,
         miss: add(Cue::Miss),
         held: add(Cue::HeldTooLong),
         line: add(Cue::CleanLine),
@@ -296,28 +349,32 @@ fn play_cues(
     *last_flash = flash;
 
     let mut cue = None;
-    // A click per key, a little higher or lower each time; one when the switch is picked.
+    // A click per key, a little higher or lower each time; one when the switch is picked. The
+    // first key of a slip rings the bell alone, the keys typed on after it knock.
     let (count, setting) = &mut *clicks;
     let picked = setting.is_some_and(|s| s != (progress.key_clicks, progress.switch));
     *setting = Some((progress.key_clicks, progress.switch));
-    let n_clicks = touches.len() + usize::from(picked);
-    if progress.key_clicks
-        && let Some(sounds) = sounds.as_ref()
-        && let Some(click) = Switch::ALL.iter().position(|s| *s == progress.switch).and_then(|i| sounds.clicks.get(i))
-    {
-        for _ in 0..n_clicks {
-            *count = count.wrapping_add(1);
-            let speed = 0.94 + 0.12 * ((*count as f32 * 0.618_034).fract());
-            commands.spawn((AudioPlayer(click.clone()), PlaybackSettings::DESPAWN.with_speed(speed)));
-        }
+    let click = sounds
+        .as_ref()
+        .and_then(|sounds| Switch::ALL.iter().position(|s| *s == progress.switch).and_then(|i| sounds.clicks.get(i)))
+        .filter(|_| progress.key_clicks);
+    let mut play_click = |sound: &Handle<AudioSource>| {
+        *count = count.wrapping_add(1);
+        let speed = 0.94 + 0.12 * ((*count as f32 * 0.618_034).fract());
+        commands.spawn((AudioPlayer(sound.clone()), PlaybackSettings::DESPAWN.with_speed(speed)));
+    };
+    if picked && let Some(click) = click {
+        play_click(click);
     }
     for touch in touches.read() {
-        if touch.result == TouchResult::Wrong {
-            // The first key of a slip rings, not the keys typed on after it.
-            let first = !progress.mode.is_typing() || tutor.retro_pos <= 1;
-            if first {
-                cue = Some(if held { Cue::HeldTooLong } else { Cue::Miss });
-            }
+        let rings = touch.result == TouchResult::Wrong && !touch.stray;
+        if rings {
+            cue = Some(if held { Cue::HeldTooLong } else { Cue::Miss });
+        }
+        match (click, &sounds) {
+            (Some(_), Some(sounds)) if touch.stray => play_click(&sounds.stray),
+            (Some(click), _) if !(rings && progress.typing_sounds) => play_click(click),
+            _ => {}
         }
     }
     if progress.mode.is_typing() {
@@ -449,6 +506,11 @@ mod tests {
             assert!(samples.iter().any(|s| s.abs() > CLICK_VOLUME * 0.9));
         }
         assert_ne!(click_samples(Switch::Blue), click_samples(Switch::Red));
+        // The knock of the keys typed on after a miss: shorter and softer than a click.
+        let stray = stray_samples();
+        assert!(stray.len() < click_samples(Switch::Brown).len());
+        assert!(stray.iter().all(|s| s.abs() <= STRAY_VOLUME + 1e-4));
+        assert!(STRAY_VOLUME < CLICK_VOLUME);
     }
 
     #[test]
@@ -472,5 +534,16 @@ mod tests {
         assert!(line_is_clean(&text, &states, 2));
         assert!(!line_is_clean(&text, &states, 5));
         assert_eq!(line_end_crossed(&text, 3, 4), None);
+    }
+
+    #[test]
+    fn a_note_sounds_at_its_pitch() {
+        // D2: 73.4 Hz, counted by the upward zero crossings of the first second.
+        let (frequency, bytes) = super::plucked_samples(38);
+        assert!((frequency - 73.42).abs() < 0.01);
+        let samples: Vec<i16> = bytes[44..].chunks(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        let second = &samples[..super::SAMPLE_RATE as usize];
+        let ups = second.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count();
+        assert!((72..=75).contains(&ups), "{ups}");
     }
 }

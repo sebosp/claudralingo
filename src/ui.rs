@@ -15,6 +15,7 @@ use bevy::picking::events::{PointerClick, PointerOut, PointerOver, PointerScroll
 use bevy::ui_widgets::{Activate, ValueChange};
 
 use crate::drills::FINGERS;
+use crate::lessons::EXERCISES;
 use crate::game::{ActiveLayout, Exercise, NewExercise, go_to_suggestion};
 use crate::klavaro::N_BASIC_LESSONS;
 use crate::klavaro::tutor::Query as TutorQuery;
@@ -40,6 +41,22 @@ pub struct ShortcutsRoot;
 
 #[derive(Component, Default, Clone)]
 pub struct KeyboardRoot;
+
+/// The keyboard folded down to a strip, see [`crate::keyboard`].
+#[derive(Component, Default, Clone)]
+pub struct CollapsedKeyboard;
+
+/// The keyboard, its folded strip and the button that folds it.
+#[derive(Component, Default, Clone)]
+pub struct KeyboardSection;
+
+/// Folds the keyboard and the hands away, or brings them back.
+#[derive(Component, Default, Clone)]
+pub struct KeyboardToggle;
+
+/// The chevron of [`KeyboardToggle`], down or up.
+#[derive(Component, Default, Clone)]
+pub struct KeyboardToggleIcon;
 
 /// The hands under the keyboard, see [`crate::hands`].
 #[derive(Component, Default, Clone)]
@@ -198,6 +215,29 @@ struct SuggestFinger;
 #[derive(Component, Default, Clone)]
 struct SwitchSelect;
 
+/// The language of the texts of the touch typing.
+#[derive(Component, Default, Clone)]
+struct LanguageSelect;
+
+/// The few words on the difficulty chosen.
+#[derive(Component, Default, Clone)]
+struct DifficultyExplanation;
+
+/// The folder of the books, beside its button, in the mono font.
+#[derive(Component, Default, Clone)]
+struct BooksFolderLabel;
+
+#[derive(Component, Default, Clone)]
+struct BooksFolderChip;
+
+/// The number of books of the folder, or what to put in it.
+#[derive(Component, Default, Clone)]
+struct BooksCountLabel;
+
+/// The folder dialog of the books to open, on the main thread.
+#[derive(Resource, Default)]
+struct ChooseBooksFolder(bool);
+
 /// The toolbar at the top, it hides with the setting and in the full screen.
 #[derive(Component, Default, Clone)]
 pub struct Toolbar;
@@ -219,10 +259,8 @@ struct LayoutSelect;
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Setting {
     #[default]
-    FadeLegends,
     LayerTrainer,
     ShowHands,
-    ShowKeyboard,
     KeyClicks,
     ReduceMotion,
     LargeText,
@@ -235,7 +273,9 @@ pub enum Setting {
     Compact,
     FixWithBackspace,
     AutoHideToolbar,
+    StartFullScreen,
     DiscreteGpu,
+    Translate,
 }
 
 #[derive(Component, Default, Clone)]
@@ -274,9 +314,9 @@ struct ActionsText;
 #[derive(Component, Default, Clone)]
 struct KeymapStatus;
 
-/// A paste of a keymap waiting for the clipboard.
+/// The open dialog of a keymap to show, on the main thread.
 #[derive(Resource, Default)]
-struct PendingKeymap(Option<bevy::clipboard::ClipboardRead>);
+struct OpenKeymap(bool);
 
 /// A paste of a text to type waiting for the clipboard, see [`crate::pasted`].
 #[derive(Resource, Default)]
@@ -285,6 +325,11 @@ struct PendingText(Option<bevy::clipboard::ClipboardRead>);
 /// Shown in the exercise "Your text".
 #[derive(Component, Default, Clone)]
 struct PasteTextButton;
+
+/// Under everything; the text area takes its room in the typing exercises, the keyboard at the
+/// bottom of the window.
+#[derive(Component, Default, Clone)]
+struct BottomSpacer;
 
 /// Pushes the hands to the bottom in the compact view.
 #[derive(Component, Default, Clone)]
@@ -308,8 +353,6 @@ struct SettingsOverlay;
 struct LessonsOverlay;
 
 #[derive(Component, Default, Clone)]
-struct LessonsHint;
-#[derive(Component, Default, Clone)]
 struct LessonsTitle;
 
 /// The tiles of the lessons, filled when the panel opens.
@@ -317,7 +360,7 @@ struct LessonsTitle;
 struct LessonsGrid;
 
 /// The panel over the window, it takes the keys.
-#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Panel {
     #[default]
     None,
@@ -333,6 +376,10 @@ pub enum Panel {
     Print,
     /// A game of Survivor, it reads the keys itself, see [`crate::survivor`].
     Survivor,
+    /// The guitar mode, its own screens over everything, see [`crate::guitar`].
+    Guitar,
+    /// The game of the words marked in the texts, it reads the keys itself, see [`crate::matching`].
+    Match,
 }
 
 /// The tabs of the settings, one per subject and the general ones.
@@ -341,8 +388,12 @@ pub enum SettingsTab {
     #[default]
     General,
     Typing,
+    /// The language of the texts and the English translation, see [`Subject::Translation`].
+    Translation,
     Hanzi,
     Penmanship,
+    /// The instrument, the microphone and the games of the guitar, see [`crate::guitar`].
+    Guitar,
 }
 
 impl SettingsTab {
@@ -350,14 +401,17 @@ impl SettingsTab {
         match self {
             SettingsTab::General => "General",
             SettingsTab::Typing => "Touch typing",
+            SettingsTab::Translation => "Translation",
             SettingsTab::Hanzi => "Hanzi",
             SettingsTab::Penmanship => "Penmanship",
+            SettingsTab::Guitar => "Guitar",
         }
     }
 
     fn of(subject: Subject) -> SettingsTab {
         match subject {
             Subject::Typing => SettingsTab::Typing,
+            Subject::Translation => SettingsTab::Translation,
             Subject::Hanzi => SettingsTab::Hanzi,
             Subject::Penmanship => SettingsTab::Penmanship,
         }
@@ -407,7 +461,7 @@ Settings, Penmanship: the Spencerian or the Copperplate sheet, the writes of a f
 - F1 or ?  this help
 - F5  the exercise, the word or the figure again
 - F11  full screen
-- Esc  closes a panel
+- Esc  closes a panel; Esc twice leaves a lesson, quits from the main menu
 - Any key  the next exercise, once done
 - Enter  the next hanzi level or penmanship lesson, once done
 - Backspace  the previous basic lesson, once done
@@ -443,26 +497,29 @@ impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Panel>()
             .init_resource::<SettingsTab>()
-            .init_resource::<PendingKeymap>()
-            .init_resource::<PendingText>().add_systems(Startup, spawn_ui).add_systems(
+            .init_resource::<OpenKeymap>()
+            .init_resource::<PendingText>()
+            .init_resource::<ChooseBooksFolder>()
+            .init_resource::<FocusPanel>().add_systems(Startup, spawn_ui).add_systems(
             Update,
             (
                 (sync_settings, sync_selects, remember_typing_mode, enable_arrows, show_toolbar, keep_keys_off_the_menus, full_screen, show_tooltips),
                 show_mode_views,
-                update_lesson_label,
+                (update_lesson_label, measure_text_room),
                 (update_live_stats, show_pause, show_skip_words),
                 (update_message, shine_legendary).chain(),
                 update_suggestion,
                 show_panels.run_if(resource_changed::<Panel>),
                 fill_lessons.run_if(resource_changed::<Panel>),
-                show_hands,
-                show_hanzi,
+                tip_on_selected,
+                (show_hands, show_hanzi, show_collapsed),
+                (update_books_label, pick_books_folder),
                 fill_help,
                 fill_steps_bars,
                 update_end_stats,
                 update_actions,
                 arrow_lessons.after(crate::game::GameSystems),
-                import_keymap,
+                (pick_keymap, import_keymap).chain(),
                 import_text,
                 update_rankings.run_if(|p: Res<Progress>, panel: Res<Panel>| p.is_changed() || panel.is_changed()),
                 (
@@ -470,7 +527,11 @@ impl Plugin for UiPlugin {
                     update_writes_label,
                     update_pen_labels,
                     update_accuracy_line,
-                    show_settings_tab.run_if(|tab: Res<SettingsTab>, panel: Res<Panel>| tab.is_changed() || panel.is_changed()),
+                    (
+                        show_settings_tab.run_if(|tab: Res<SettingsTab>, panel: Res<Panel>| tab.is_changed() || panel.is_changed()),
+                        focus_first_control,
+                    )
+                        .chain(),
                 ),
             )
                 .after(crate::game::GameSystems),
@@ -493,7 +554,10 @@ fn spawn_ui(mut commands: Commands, progress: Res<Progress>) {
     let switches = list_rows_from_strings(crate::sounds::Switch::ALL.map(crate::sounds::Switch::name), switch);
     use crate::difficulty::Difficulty;
     let difficulties = list_rows_from_strings(Difficulty::ALL.map(Difficulty::name), Some(progress.difficulty.index()));
-    commands.spawn_scene(root(layouts, backgrounds, themes, sheets, switches, difficulties));
+    use crate::language::Language;
+    let language = Language::ALL.iter().position(|l| *l == progress.language);
+    let languages = list_rows_from_strings(Language::ALL.map(Language::name), language);
+    commands.spawn_scene(root(layouts, backgrounds, themes, sheets, switches, difficulties, languages));
 }
 
 fn root(
@@ -503,6 +567,7 @@ fn root(
     sheets: Box<dyn SceneList>,
     switches: Box<dyn SceneList>,
     difficulties: Box<dyn SceneList>,
+    languages: Box<dyn SceneList>,
 ) -> impl Scene {
     bsn! {
         // The root is a flex item of the viewport: without a minimum height of 0 it grows with
@@ -555,11 +620,14 @@ fn root(
                     display: Display::Flex,
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center,
-                    // The text right over the keyboard. The room of a fourth line is above it,
-                    // the line just typed takes it and the keyboard does not move.
+                    // The text right over the keyboard, the keyboard at the bottom of the window:
+                    // the area takes the height left, the text as many lines as fit in it (see
+                    // `measure_text_room`), it grows past it only zoomed in, then it scrolls.
                     justify_content: JustifyContent::End,
                     row_gap: px(10),
-                    min_height: px(4.0 * crate::prompt::LINE_HEIGHT),
+                    flex_grow: 1.0,
+                    flex_basis: px(0),
+                    padding: UiRect::top(px(crate::prompt::TEXT_TOP)),
                 }
                 ExerciseArea
                 TypingOnly
@@ -570,6 +638,28 @@ fn root(
                         align_items: AlignItems::Start,
                     }
                     PromptRoot
+                    --
+                    // The English of the Dutch text typed, under a rule halfway down, see
+                    // `crate::translate`.
+                    Node {
+                        display: Display::None,
+                        flex_direction: FlexDirection::Column,
+                        width: px(crate::prompt::TEXT_WIDTH),
+                        max_width: percent(100),
+                        overflow: Overflow::clip(),
+                    }
+                    crate::translate::TranslationPane
+                    Children [
+                        Node {
+                            width: percent(100),
+                            height: px(1),
+                            margin: UiRect::bottom(px(crate::translate::RULE_GAP)),
+                        }
+                        ThemeBackgroundColor(tokens::CHAR_PENDING)
+                        --
+                        Node { flex_direction: FlexDirection::Column }
+                        crate::translate::TranslationText
+                    ]
                     --
                     // At the right of the words, on to the next lesson without them.
                     @FeathersButton {
@@ -592,8 +682,6 @@ fn root(
                         row_gap: px(6),
                     }
                     ShortcutsRoot
-                    --
-                    @crate::history::view()
                     --
                     // The summary at the end: how it went, the tip.
                     @group()
@@ -700,16 +788,50 @@ fn root(
                     min_height: px(18),
                 }
                 --
+                // The keyboard, or folded down its strip, the button to fold it at its right.
                 Node {
                     display: Display::Flex,
-                    flex_direction: FlexDirection::Row,
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Start,
-                    column_gap: px(48),
-                    padding: UiRect { left: px(8), right: px(8), top: px(0), bottom: px(8) },
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    align_self: AlignSelf::Center,
                 }
-                KeyboardRoot
+                KeyboardSection
                 TypingOnly
+                Children [
+                    Node {
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Row,
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Start,
+                        column_gap: px(48),
+                        padding: UiRect { left: px(8), right: px(8), top: px(0), bottom: px(8) },
+                    }
+                    KeyboardRoot
+                    TypingOnly
+                    --
+                    Node {
+                        display: Display::None,
+                        flex_direction: FlexDirection::Row,
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::End,
+                        column_gap: px(40),
+                        padding: UiRect { left: px(8), right: px(8), top: px(0), bottom: px(8) },
+                    }
+                    CollapsedKeyboard
+                    --
+                    @FeathersButton {
+                        @caption: bsn! { @crate::icons::icon(crate::icons::Icon::KeyboardDown) KeyboardToggleIcon }
+                    }
+                    Node {
+                        display: Display::None,
+                        position_type: PositionType::Absolute,
+                        right: px(-40),
+                        bottom: px(8),
+                    }
+                    KeyboardToggle
+                    Tooltip({"Fold the keyboard away"})
+                    on(toggle_keyboard)
+                ]
                 --
                 Node {
                     display: Display::None,
@@ -727,6 +849,7 @@ fn root(
                 HandsRoot
                 --
                 @flex_spacer()
+                BottomSpacer
             ]
             --
             Node {
@@ -774,9 +897,11 @@ fn root(
             --
             @crate::home::overlay()
             --
+            @crate::home::escape_hint()
+            --
             @help_overlay()
             --
-            @settings_overlay(layouts, backgrounds, themes, sheets, switches, difficulties)
+            @settings_overlay(layouts, backgrounds, themes, sheets, switches, difficulties, languages)
             --
             @lessons_overlay()
             --
@@ -847,6 +972,7 @@ fn toolbar() -> impl Scene {
                 --
                 @label_dim("") LessonLabel
                 Node { flex_shrink: 0.0 }
+                TextLayout { justify: Justify::Center }
                 --
                 Node {
                     flex_direction: FlexDirection::Row,
@@ -926,6 +1052,7 @@ fn settings_overlay(
     sheets: Box<dyn SceneList>,
     switches: Box<dyn SceneList>,
     difficulties: Box<dyn SceneList>,
+    languages: Box<dyn SceneList>,
 ) -> impl Scene {
     bsn! {
         Node {
@@ -937,6 +1064,8 @@ fn settings_overlay(
             align_items: AlignItems::Center,
         }
         GlobalZIndex(50)
+        // Tab goes round its controls only.
+        TabGroup { modal: true }
         SettingsOverlay
         Children [
             // A click beside the panel closes it, the clicks in the panel do not reach it.
@@ -979,7 +1108,9 @@ fn settings_overlay(
                     }
                     Children [
                         @settings_tab(SettingsTab::General) -- @settings_tab(SettingsTab::Typing)
+                        -- @settings_tab(SettingsTab::Translation)
                         -- @settings_tab(SettingsTab::Hanzi) -- @settings_tab(SettingsTab::Penmanship)
+                        -- @settings_tab(SettingsTab::Guitar)
                     ]
                     --
                     Node {
@@ -1031,12 +1162,14 @@ fn settings_overlay(
                             }
                             on(on_difficulty_change)
                             --
-                            @label_dim("Novice asks less speed and allows more errors, Hard more; Hardcore fails at the first wrong key")
+                            @label_dim("") DifficultyExplanation
                         ]
                         --
                         @setting_checkbox(Setting::LockLessons, "Lock lessons: pass a lesson to open the next one")
                         --
-                        @setting_checkbox(Setting::AutoHideToolbar, "Hide the toolbar: it shows when the pointer goes to the top (always in full screen, F11)")
+                        @setting_checkbox(Setting::AutoHideToolbar, "Hide the toolbar")
+                        --
+                        @setting_checkbox(Setting::StartFullScreen, "Start in full screen (F11 leaves it)")
                         --
                         @setting_checkbox(Setting::ReduceMotion, "Reduce motion: no drift, sparks, shakes nor breathing keys")
                         --
@@ -1066,9 +1199,7 @@ fn settings_overlay(
                             on(zoom_reset)
                         ]
                         --
-                        @setting_checkbox(Setting::FitWindow, "Fit the window: a bigger window shows everything bigger")
-                        --
-                        @label_dim("Or Ctrl and the mouse wheel, a pinch of the trackpad, Ctrl+= Ctrl+- Ctrl+0, the wheel scrolls")
+                        @setting_checkbox(Setting::FitWindow, "Fit to window")
                         --
                         // Chosen in main.rs, the browsers and the phones pick their own.
                         Node {
@@ -1078,7 +1209,7 @@ fn settings_overlay(
                             column_gap: px(8),
                         }
                         Children [
-                            @setting_checkbox(Setting::DiscreteGpu, "Use the powerful graphics chip: the battery runs out sooner")
+                            @setting_checkbox(Setting::DiscreteGpu, "Battery saver")
                             --
                             Node {
                                 width: px(20),
@@ -1124,34 +1255,68 @@ fn settings_overlay(
                         ]
                         --
                         Node {
+                            display: {if crate::guitar::library::HAS_DIALOG { Display::Flex } else { Display::None }},
                             flex_direction: FlexDirection::Row,
                             align_items: AlignItems::Center,
                             column_gap: px(12),
                         }
                         Children [
-                            @FeathersButton {
-                                @caption: bsn! { @caption("Paste ZMK keymap") }
-                            }
-                            on(paste_keymap)
+                            @label("ZMK keymap") Node { min_width: px(110) }
                             --
-                            @label_dim("Copy your .keymap file, or drop it on the window") KeymapStatus
+                            @FeathersButton {
+                                @caption: bsn! { @caption("Open file") }
+                            }
+                            Node { flex_shrink: 0.0 }
+                            on(open_keymap)
+                            --
+                            @label_dim("") KeymapStatus
                         ]
                         --
-                        @setting_checkbox(Setting::FixWithBackspace, "Fix mistakes with Backspace: off, the cursor waits on the missed key")
+                        Node {
+                            display: {if crate::books::AVAILABLE { Display::Flex } else { Display::None }},
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            column_gap: px(12),
+                        }
+                        Children [
+                            @label("Books") Node { min_width: px(110) }
+                            --
+                            @FeathersButton {
+                                @caption: bsn! { @caption("Choose folder") }
+                            }
+                            Node { flex_shrink: 0.0 }
+                            on(choose_books_folder)
+                            --
+                            // The folder as code, spaces and all.
+                            Node {
+                                display: Display::None,
+                                padding: UiRect::axes(px(6), px(2)),
+                                border_radius: BorderRadius::all(px(4)),
+                                min_width: px(0),
+                            }
+                            ThemeBackgroundColor(feathers_tokens::BUTTON_BG)
+                            BooksFolderChip
+                            Children [
+                                @label("")
+                                TextFont { font_size: FontSize::Px(14.0) }
+                                BooksFolderLabel
+                            ]
+                            --
+                            @label_dim("") BooksCountLabel
+                            Node { flex_shrink: 0.0 }
+                        ]
                         --
-                        @setting_checkbox(Setting::FadeLegends, "Fade legends: the letters fade while you type well")
+                        @setting_checkbox(Setting::FixWithBackspace, "Backspace enabled")
                         --
                         @setting_checkbox(Setting::LayerTrainer, "Layer trainer: show the layer and modifier keys to hold")
                         --
-                        @setting_checkbox(Setting::ShowKeyboard, "Show the keyboard")
+                        @setting_checkbox(Setting::ShowHands, "Show fingers")
                         --
-                        @setting_checkbox(Setting::ShowHands, "Show the fingers under the keyboard")
-                        --
-                        @setting_checkbox(Setting::Compact, "Compact, for phones: no keyboard, the finger tips and the layer to hold")
+                        @setting_checkbox(Setting::Compact, "Compact")
                         --
                         @setting_checkbox(Setting::LargeText, "Large text to type")
                         --
-                        @setting_checkbox(Setting::TypingSounds, "Typing sounds: a bell on a miss, a chime on a clean line, a falling tone for a key held too long")
+                        @setting_checkbox(Setting::TypingSounds, "Cues: a bell on a miss, a chime on a clean line")
                         --
                         Node {
                             flex_direction: FlexDirection::Row,
@@ -1159,7 +1324,7 @@ fn settings_overlay(
                             column_gap: px(12),
                         }
                         Children [
-                            @setting_checkbox(Setting::KeyClicks, "Key clicks, in the sound of a switch")
+                            @setting_checkbox(Setting::KeyClicks, "Typing sounds")
                             --
                             @FeathersSelect {
                                 @options: switches,
@@ -1171,6 +1336,47 @@ fn settings_overlay(
                             on(on_switch_change)
                         ]
                     ]
+                    --
+                    Node {
+                        display: Display::None,
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(12),
+                    }
+                    TabPanel({SettingsTab::Translation})
+                    Children [
+                        Node {
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            column_gap: px(12),
+                        }
+                        Children [
+                            @label("Language") Node { min_width: px(110) }
+                            --
+                            @FeathersSelect {
+                                @options: languages,
+                            }
+                            Node {
+                                min_width: px(180),
+                            }
+                            LanguageSelect
+                            on(on_language_change)
+                        ]
+                        --
+                        Node {
+                            display: {if crate::translate::AVAILABLE { Display::Flex } else { Display::None }},
+                        }
+                        Children [
+                            @setting_checkbox(Setting::Translate, "Include English translation via Google Translate")
+                        ]
+                    ]
+                    --
+                    Node {
+                        display: Display::None,
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(10),
+                    }
+                    TabPanel({SettingsTab::Guitar})
+                    Children [ @crate::guitar::screens::settings::view() ]
                     --
                     Node {
                         display: Display::None,
@@ -1304,9 +1510,9 @@ fn settings_overlay(
             Children [
                 @label("Only matters on computers with two graphics chips, such as many gaming laptops.") Pickable::IGNORE
                 --
-                @label("Off, the best for most people: uses less power and the battery lasts longer. Claudralingo does not need more.") Pickable::IGNORE
+                @label("On, the best for most people: the integrated chip uses less power and the battery lasts longer. Claudralingo does not need more.") Pickable::IGNORE
                 --
-                @label("On: uses more power and the battery runs out sooner. Try it only if the animations stutter.") Pickable::IGNORE
+                @label("Off: the powerful chip uses more power and the battery runs out sooner. Try it only if the animations stutter.") Pickable::IGNORE
                 --
                 @label_dim("A change applies the next time you start Claudralingo.") Pickable::IGNORE
             ]
@@ -1443,8 +1649,6 @@ fn lessons_overlay() -> impl Scene {
                 }
                 bevy::ui_widgets::ScrollArea
                 Children [
-                    @label_dim("") LessonsHint
-                    --
                     Node {
                         display: Display::Flex,
                         flex_direction: FlexDirection::Column,
@@ -1475,6 +1679,42 @@ fn lessons_overlay() -> impl Scene {
     }
 }
 
+/// The tip of a lesson ahead, shown when the ring of the arrows comes on it too.
+#[derive(Component, Clone)]
+struct AheadTip(String);
+
+/// The tip under the lesson the arrows moved the ring to, when it is ahead; hidden on the others.
+fn tip_on_selected(
+    tiles: Query<(Entity, Option<&AheadTip>, &ComputedNode, &UiGlobalTransform), (With<crate::nav::Selected>, With<LessonTile>)>,
+    mut tips: Query<&mut Node, With<LessonTip>>,
+    mut texts: Query<&mut Text, With<LessonTipText>>,
+    mut shown: Local<Option<Entity>>,
+) {
+    let Some((entity, tip, node, transform)) = tiles.iter().next() else {
+        return;
+    };
+    if *shown == Some(entity) || node.size().y <= 0.0 {
+        return;
+    }
+    *shown = Some(entity);
+    let scale = node.inverse_scale_factor;
+    let (size, center) = (node.size() * scale, transform.translation * scale);
+    for mut tip_node in &mut tips {
+        tip_node.display = if tip.is_some() { Display::Flex } else { Display::None };
+        tip_node.left = px(center.x - size.x / 2.0);
+        tip_node.top = px(center.y + size.y / 2.0 + 4.0);
+    }
+    if let Some(AheadTip(tip)) = tip {
+        for mut text in &mut texts {
+            text.0.clone_from(tip);
+        }
+    }
+}
+
+/// A tile of the lesson list.
+#[derive(Component, Default, Clone)]
+struct LessonTile;
+
 /// The tip over a lesson ahead, and its text.
 #[derive(Component, Default, Clone)]
 struct LessonTip;
@@ -1495,7 +1735,6 @@ fn fill_lessons(
     grids: Query<Entity, With<LessonsGrid>>,
     hanzi: Res<crate::hanzi::data::HanziData>,
     hanzi_font: Res<crate::hanzi::HanziFont>,
-    mut hints: Query<&mut Text, (With<LessonsHint>, Without<LessonsTitle>)>,
     mut titles: Query<&mut Text, With<LessonsTitle>>,
     mut commands: Commands,
 ) {
@@ -1505,15 +1744,15 @@ fn fill_lessons(
     for mut title in &mut titles {
         title.0 = format!("Lessons · {}", progress.mode.subject().name());
     }
-    let goal = match progress.mode.subject() {
-        Subject::Penmanship => "Good from 75% of the strokes on the first try, Great from 90%, Legendary at 100%",
-        Subject::Hanzi => "Good once the ten words are learned, Great with four misses at most, Legendary without one",
-        Subject::Typing => "Good from the goal of the exercise, Great from 98%, Legendary without a single error",
-    };
-    for mut text in &mut hints {
-        text.0 = format!("Click a lesson to practice it. {goal}. The dim ones come after the one in progress.");
-    }
     let sections = crate::lessons::sections(&progress, &grid.0, &layout.0, &hanzi);
+    // The ring starts on the lesson of the last exercise, else on the first one.
+    let last = crate::lessons::current_go(&progress);
+    let start = sections
+        .iter()
+        .flat_map(|s| &s.lessons)
+        .find(|l| l.go == last)
+        .or_else(|| sections.iter().flat_map(|s| &s.lessons).next())
+        .map(|l| l.go);
     let font = |size: f32| TextFont {
         font: bevy::text::FontSource::Handle(asset_server.load(bevy::feathers::constants::fonts::REGULAR)),
         font_size: FontSize::Px(size),
@@ -1524,20 +1763,54 @@ fn fill_lessons(
         commands.entity(root).despawn_children();
         let last = sections.len().saturating_sub(1);
         for (k, section) in sections.iter().enumerate() {
-            spawn_section(&mut commands, root, section, k == last, &theme, &font, &cjk);
+            spawn_section(&mut commands, root, section, k == last, start, (&theme, &font, &cjk), Panel::Lessons, &choose_typing_lesson);
         }
     }
 }
 
-/// A section: its node and its line on the path at the left, its name and its tiles.
-fn spawn_section(
+/// What a click on a lesson tile does: observers put on the tile by the subject.
+pub type ChooseLesson = dyn Fn(&mut Commands, Entity, &crate::lessons::Lesson);
+
+/// The click on a lesson of the typing, the hanzi or the penmanship: the exercise opens.
+fn choose_typing_lesson(commands: &mut Commands, tile: Entity, lesson: &crate::lessons::Lesson) {
+    let go = lesson.go;
+    let locked = matches!(lesson.status, crate::lessons::Status::Ahead { locked: true, .. });
+    commands.entity(tile).observe(
+        move |_: On<crate::nav::Chosen>,
+              mut progress: ResMut<Progress>,
+              mut panel: ResMut<Panel>,
+              data: Res<crate::hanzi::data::HanziData>,
+              mut practice: ResMut<crate::hanzi::Practice>,
+              mut new_exercise: MessageWriter<NewExercise>| {
+            if locked {
+                return;
+            }
+            if go == crate::lessons::Go::HanziReview && !crate::hanzi::start_review(&mut progress, &data) {
+                practice.message =
+                    "No weak words yet: a word becomes weak when one of its strokes is shown, after three misses or with Hint.".into();
+                progress.mode = ExerciseMode::Hanzi;
+            }
+            crate::lessons::go(&mut progress, go);
+            progress.save();
+            new_exercise.write_default();
+            *panel = Panel::None;
+        },
+    );
+}
+
+/// A section: its node and its line on the path at the left, its name and its tiles. Every
+/// subject draws its lessons with it (the typing, the hanzi, the penmanship, the guitar), so
+/// they look and progress the same; `panel` is where the arrows move, `choose` what a click does.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_section(
     commands: &mut Commands,
     root: Entity,
     section: &crate::lessons::Section,
     last: bool,
-    theme: &bevy::feathers::theme::UiTheme,
-    font: &dyn Fn(f32) -> TextFont,
-    cjk: &TextFont,
+    start: Option<crate::lessons::Go>,
+    (theme, font, cjk): (&bevy::feathers::theme::UiTheme, &dyn Fn(f32) -> TextFont, &TextFont),
+    panel: Panel,
+    choose: &ChooseLesson,
 ) {
     use crate::lessons::Status;
     let row = commands
@@ -1621,9 +1894,15 @@ fn spawn_section(
                 },
                 BackgroundColor(dim(theme.color(&tokens::KEY_BG))),
                 BorderColor::all(border),
+                crate::nav::NavItem(panel),
+                LessonTile,
+                crate::nav::ring(None),
                 ChildOf(tiles),
             ))
             .id();
+        if start == Some(lesson.go) {
+            crate::nav::start_on(commands, tile);
+        }
         commands.spawn((
             Text::new(lesson.title.clone()),
             font(if lesson.cjk.is_some() { 13.0 } else { 15.0 }),
@@ -1638,37 +1917,18 @@ fn spawn_section(
         let (detail, color) = match &lesson.status {
             Status::Passed(grade) => (grade.name().to_string(), theme.color(&grade.token())),
             Status::Below(best) => (format!("best {best:.0}%"), theme.color(&tokens::NEAR_MISS)),
+            Status::Reading(place) => (place.clone(), theme.color(&tokens::CURSOR)),
             Status::NotYet if lesson.current => ("in progress".to_string(), theme.color(&tokens::CURSOR)),
             _ => (String::new(), Color::NONE),
         };
         if !detail.is_empty() {
             commands.spawn((Text::new(detail), font(12.0), TextColor(color), Pickable::IGNORE, ChildOf(tile)));
         }
-        let go = lesson.go;
-        let locked = matches!(lesson.status, Status::Ahead { locked: true, .. });
-        commands.entity(tile).observe(
-            move |_: On<PointerClick>,
-                  mut progress: ResMut<Progress>,
-                  mut panel: ResMut<Panel>,
-                  data: Res<crate::hanzi::data::HanziData>,
-                  mut practice: ResMut<crate::hanzi::Practice>,
-                  mut new_exercise: MessageWriter<NewExercise>| {
-                if locked {
-                    return;
-                }
-                if go == crate::lessons::Go::HanziReview && !crate::hanzi::start_review(&mut progress, &data) {
-                    practice.message =
-                        "No weak words yet: a word becomes weak when one of its strokes is shown, after three misses or with Hint.".into();
-                    progress.mode = ExerciseMode::Hanzi;
-                }
-                crate::lessons::go(&mut progress, go);
-                progress.save();
-                new_exercise.write_default();
-                *panel = Panel::None;
-            },
-        );
+        commands.entity(tile).observe(crate::nav::click_chooses);
+        choose(commands, tile, lesson);
         if let Status::Ahead { locked, next } = &lesson.status {
             let tip = if *locked { format!("Pass {next} first") } else { format!("{} is next: click to jump ahead", capitalize(next)) };
+            commands.entity(tile).insert(AheadTip(tip.clone()));
             commands.entity(tile).observe(
                 move |_: On<PointerOver>,
                       tiles: Query<(&ComputedNode, &UiGlobalTransform)>,
@@ -1834,6 +2094,9 @@ fn stats_bar() -> impl Scene {
                     @end_column(2)
                 ]
                 --
+                // The history of the lesson, each chart under its value.
+                @crate::history::view()
+                --
                 Node {
                     width: percent(100),
                     height: px(6),
@@ -1984,13 +2247,12 @@ fn update_accuracy_line(
 impl Setting {
     fn get(self, progress: &Progress) -> bool {
         match self {
-            Setting::FadeLegends => progress.fade_legends,
             Setting::LayerTrainer => progress.layer_trainer,
             Setting::ShowHands => progress.show_hands,
-            Setting::ShowKeyboard => progress.show_keyboard,
             Setting::KeyClicks => progress.key_clicks,
             Setting::ReduceMotion => progress.reduce_motion,
             Setting::LargeText => progress.large_text,
+            Setting::Translate => progress.translate,
             Setting::FitWindow => progress.fit_window,
             Setting::PinyinKeypad => progress.pinyin_keypad,
             Setting::Sound => progress.sound,
@@ -2000,7 +2262,9 @@ impl Setting {
             Setting::Compact => progress.compact,
             Setting::FixWithBackspace => progress.fix_with_backspace,
             Setting::AutoHideToolbar => progress.auto_hide_toolbar,
-            Setting::DiscreteGpu => progress.discrete_gpu,
+            Setting::StartFullScreen => progress.start_full_screen,
+            // Battery saver: the integrated chip.
+            Setting::DiscreteGpu => !progress.discrete_gpu,
         }
     }
 }
@@ -2032,8 +2296,21 @@ fn sync_settings(
 /// The typing goes to the exercise, not to the last clicked control: Space and Enter would
 /// activate it again.
 fn release_focus(focus: &mut InputFocus) {
-    focus.clear();
+    // In the settings the keys move through the controls: the focus stays where it is.
+    if !KEEP_FOCUS.load(std::sync::atomic::Ordering::Relaxed) {
+        focus.clear();
+    }
 }
+
+/// The settings are open: the controls keep the focus, see [`release_focus`].
+static KEEP_FOCUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A menu of a select was open in the last frame: Esc closes it, not the panel under it.
+pub static MENU_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The tab whose first control takes the focus, after its button was chosen.
+#[derive(Resource, Default)]
+struct FocusPanel(Option<SettingsTab>);
 
 fn on_setting_change(
     change: On<ValueChange<bool>>,
@@ -2051,10 +2328,8 @@ fn on_setting_change(
         commands.entity(change.source).remove::<Checked>();
     }
     match setting {
-        Setting::FadeLegends => progress.fade_legends = change.value,
         Setting::LayerTrainer => progress.layer_trainer = change.value,
         Setting::ShowHands => progress.show_hands = change.value,
-        Setting::ShowKeyboard => progress.show_keyboard = change.value,
         Setting::KeyClicks => progress.key_clicks = change.value,
         Setting::ReduceMotion => progress.reduce_motion = change.value,
         Setting::LargeText => progress.large_text = change.value,
@@ -2067,7 +2342,9 @@ fn on_setting_change(
         Setting::Compact => progress.compact = change.value,
         Setting::FixWithBackspace => progress.fix_with_backspace = change.value,
         Setting::AutoHideToolbar => progress.auto_hide_toolbar = change.value,
-        Setting::DiscreteGpu => progress.discrete_gpu = change.value,
+        Setting::StartFullScreen => progress.start_full_screen = change.value,
+        Setting::DiscreteGpu => progress.discrete_gpu = !change.value,
+        Setting::Translate => progress.translate = change.value,
     }
     progress.save();
     release_focus(&mut focus);
@@ -2116,6 +2393,96 @@ fn on_difficulty_change(change: On<ValueChange<Entity>>, options: Query<&OptionI
     release_focus(&mut focus);
 }
 
+fn on_language_change(
+    change: On<ValueChange<Entity>>,
+    options: Query<&OptionIndex>,
+    mut progress: ResMut<Progress>,
+    mut new_exercise: MessageWriter<NewExercise>,
+    mut focus: ResMut<InputFocus>,
+) {
+    if let Ok(option) = options.get(change.value)
+        && let Some(language) = crate::language::Language::ALL.get(option.0)
+        && progress.language != *language
+    {
+        progress.language = *language;
+        progress.save();
+        // A text in the new language.
+        new_exercise.write_default();
+    }
+    release_focus(&mut focus);
+}
+
+fn choose_books_folder(_: On<Activate>, mut choose: ResMut<ChooseBooksFolder>, mut focus: ResMut<InputFocus>) {
+    choose.0 = true;
+    release_focus(&mut focus);
+}
+
+/// The dialog of the desktops, on the main thread (macOS wants it there).
+fn pick_books_folder(mut choose: ResMut<ChooseBooksFolder>, mut progress: ResMut<Progress>, _main: bevy::ecs::system::NonSendMarker) {
+    if !std::mem::take(&mut choose.0) {
+        return;
+    }
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    {
+        let mut dialog = rfd::FileDialog::new().set_title("The folder of your .epub and .txt books");
+        if let Some(folder) = progress.books.folder.as_deref() {
+            dialog = dialog.set_directory(folder);
+        }
+        if let Some(folder) = dialog.pick_folder() {
+            progress.books.folder = Some(folder.to_string_lossy().to_string());
+            progress.save();
+        }
+    }
+    #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+    let _ = &mut progress;
+}
+
+#[allow(clippy::type_complexity)]
+fn update_books_label(
+    progress: Res<Progress>,
+    asset_server: Res<AssetServer>,
+    mut folders: Query<(&mut Text, &mut TextFont), (With<BooksFolderLabel>, Without<DifficultyExplanation>, Without<BooksCountLabel>)>,
+    mut counts: Query<&mut Text, (With<BooksCountLabel>, Without<DifficultyExplanation>, Without<BooksFolderLabel>)>,
+    mut chips: Query<&mut Node, With<BooksFolderChip>>,
+    mut difficulty: Query<&mut Text, (With<DifficultyExplanation>, Without<BooksFolderLabel>, Without<BooksCountLabel>)>,
+) {
+    if !progress.is_changed() {
+        return;
+    }
+    for mut label in &mut difficulty {
+        let text = progress.difficulty.explanation();
+        if label.0 != text {
+            label.0 = text.into();
+        }
+    }
+    let folder = progress.books.folder.as_deref();
+    let count = match folder {
+        Some(folder) => {
+            let n = crate::books::catalog(folder).len();
+            format!("{n} book{}", if n == 1 { "" } else { "s" })
+        }
+        None => "Your .epub and .txt books, from standardebooks.org or gutenberg.org".into(),
+    };
+    for mut label in &mut counts {
+        if label.0 != count {
+            label.0 = count.clone();
+        }
+    }
+    for (mut label, mut font) in &mut folders {
+        let text = folder.unwrap_or_default();
+        if label.0 != text {
+            label.0 = text.to_string();
+            font.font = bevy::text::FontSource::Handle(asset_server.load(bevy::feathers::constants::fonts::MONO));
+        }
+    }
+    for mut chip in &mut chips {
+        let display = if folder.is_some() { Display::Flex } else { Display::None };
+        if chip.display != display {
+            chip.display = display;
+        }
+    }
+}
+
 fn on_switch_change(change: On<ValueChange<Entity>>, options: Query<&OptionIndex>, mut progress: ResMut<Progress>, mut focus: ResMut<InputFocus>) {
     if let Ok(option) = options.get(change.value)
         && let Some(switch) = crate::sounds::Switch::ALL.get(option.0)
@@ -2130,6 +2497,9 @@ fn on_switch_change(change: On<ValueChange<Entity>>, options: Query<&OptionIndex
 fn remember_typing_mode(mut progress: ResMut<Progress>) {
     if progress.is_changed() && progress.mode.subject() == Subject::Typing && progress.typing_mode != progress.mode {
         progress.typing_mode = progress.mode;
+    }
+    if progress.is_changed() && progress.mode.subject() == Subject::Translation && progress.translation_mode != progress.mode {
+        progress.translation_mode = progress.mode;
     }
 }
 
@@ -2177,38 +2547,42 @@ fn import_text(
     }
 }
 
-fn paste_keymap(
-    _: On<Activate>,
-    mut clipboard: ResMut<bevy::clipboard::Clipboard>,
-    mut pending: ResMut<PendingKeymap>,
-    mut focus: ResMut<InputFocus>,
-) {
-    pending.0 = Some(clipboard.fetch_text());
+fn open_keymap(_: On<Activate>, mut open: ResMut<OpenKeymap>, mut focus: ResMut<InputFocus>) {
+    open.0 = true;
     release_focus(&mut focus);
 }
 
-/// A keymap of ZMK pasted or dropped on the window becomes the layout "My ZMK keymap".
+/// The keymaps read from a file, the browser's come in later.
+static KEYMAP_FILES: std::sync::Mutex<Vec<Result<String, String>>> = std::sync::Mutex::new(Vec::new());
+
+/// The open dialog of the desktops, on the main thread (macOS wants it there); in the browser a
+/// file input.
+fn pick_keymap(mut open: ResMut<OpenKeymap>, _main: bevy::ecs::system::NonSendMarker) {
+    if !std::mem::take(&mut open.0) {
+        return;
+    }
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    if let Some(path) = rfd::FileDialog::new().add_filter("ZMK keymap", &["keymap"]).pick_file() {
+        let text = std::fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()));
+        KEYMAP_FILES.lock().unwrap_or_else(|e| e.into_inner()).push(text);
+    }
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_futures::spawn_local(async {
+        if let Some(file) = rfd::AsyncFileDialog::new().add_filter("ZMK keymap", &["keymap"]).pick_file().await {
+            let text = String::from_utf8(file.read().await).map_err(|err| format!("{}: {err}", file.file_name()));
+            KEYMAP_FILES.lock().unwrap_or_else(|e| e.into_inner()).push(text);
+        }
+    });
+}
+
+/// A keymap of ZMK opened becomes the layout "My ZMK keymap".
 fn import_keymap(
-    mut pending: ResMut<PendingKeymap>,
-    mut drops: MessageReader<FileDragAndDrop>,
     mut progress: ResMut<Progress>,
     mut layout: ResMut<ActiveLayout>,
     mut status: Query<&mut Text, With<KeymapStatus>>,
     mut new_exercise: MessageWriter<NewExercise>,
 ) {
-    let mut text: Option<Result<String, String>> = None;
-    if let Some(read) = pending.0.as_mut()
-        && let Some(result) = read.poll_result()
-    {
-        pending.0 = None;
-        text = Some(result.map_err(|err| format!("could not read the clipboard: {err:?}")));
-    }
-    for drop in drops.read() {
-        if let FileDragAndDrop::DroppedFile { path_buf, .. } = drop {
-            text = Some(std::fs::read_to_string(path_buf).map_err(|err| format!("{}: {err}", path_buf.display())));
-        }
-    }
-    let Some(text) = text else {
+    let Some(text) = KEYMAP_FILES.lock().unwrap_or_else(|e| e.into_inner()).pop() else {
         return;
     };
     let message = match text.and_then(|t| crate::layout::custom_from_zmk(&t).map(|l| (t, l))) {
@@ -2264,15 +2638,16 @@ enum Step {
     Basic(usize),
     Layer(usize),
     Finger(u8),
-    /// The other hand of the bounces.
+    /// The exercise before or after in the sections Fluency and Dexterity.
     Mode(ExerciseMode),
     HanziLevel(usize),
     PastedPart(usize),
     PenLesson(usize),
+    BookChapter(usize),
 }
 
-/// ‹ and › change the basic or the layer lesson, the finger of the finger drills, the hand of
-/// the bounces, the level within the HSK level. Nowhere at the ends, before a locked lesson,
+/// ‹ and › change the basic or the layer lesson, the finger of the finger drills, the exercise
+/// of the sections Fluency and Dexterity, the level within the HSK level. Nowhere at the ends, before a locked lesson,
 /// in the review of the weak words and in the exercises without lessons.
 fn step(progress: &Progress, layout: &crate::layout::Layout, data: &crate::hanzi::data::HanziData, delta: isize) -> Option<Step> {
     let locked = progress.lock_lessons;
@@ -2283,8 +2658,11 @@ fn step(progress: &Progress, layout: &crate::layout::Layout, data: &crate::hanzi
         (range.contains(&next) && (!locked || next <= open) && next != value).then_some(next)
     };
     match progress.mode {
-        ExerciseMode::BounceLeft => Some(Step::Mode(ExerciseMode::BounceRight)),
-        ExerciseMode::BounceRight => Some(Step::Mode(ExerciseMode::BounceLeft)),
+        // The exercises of the sections Fluency and Dexterity, one after the other.
+        mode if let Some(i) = EXERCISES.iter().position(|m| *m == mode) => {
+            let next = i.checked_add_signed(delta)?;
+            EXERCISES.get(next).map(|m| Step::Mode(*m))
+        }
         ExerciseMode::Fingers => {
             let i = FINGERS.iter().position(|f| *f == current.finger).unwrap_or(0);
             Some(Step::Finger(FINGERS[(i as isize + delta).rem_euclid(FINGERS.len() as isize) as usize]))
@@ -2302,6 +2680,14 @@ fn step(progress: &Progress, layout: &crate::layout::Layout, data: &crate::hanzi
             let lines = crate::pasted::lines(&progress.pasted_text, |c| layout.locate(c).is_some());
             let n = crate::pasted::parts(&lines);
             within(progress.pasted_part + 1, delta, 1..=n, n).map(|part| Step::PastedPart(part - 1))
+        }
+        // The chapters, also back from the end of the book.
+        ExerciseMode::Book => {
+            let books = &progress.books;
+            let book = crate::books::open(books.folder.as_deref()?, books.current.as_deref()?).ok()?;
+            let n = book.chapters.len() as isize;
+            let next = (books.place().chapter as isize).min(n) + delta;
+            (0..n).contains(&next).then_some(Step::BookChapter(next as usize))
         }
         ExerciseMode::Hanzi if !progress.hanzi.review => {
             let level = progress.hanzi.level.min(data.levels.len() - 1);
@@ -2327,6 +2713,10 @@ fn change_lesson(progress: &mut Progress, layout: &crate::layout::Layout, data: 
             progress.hanzi.word = 0;
         }
         Step::PastedPart(part) => progress.pasted_part = part,
+        Step::BookChapter(chapter) => {
+            progress.books.set_place(crate::books::BookPlace { chapter, piece: 0 });
+            progress.books.remember_percent(&|c| layout.locate(c).is_some());
+        }
         Step::PenLesson(lesson) => progress.penmanship.lesson = lesson,
     }
     progress.save();
@@ -2603,24 +2993,54 @@ fn toggle_settings(_: On<Activate>, progress: Res<Progress>, mut panel: ResMut<P
     release_focus(&mut focus);
 }
 
-fn pick_tab(activate: On<Activate>, buttons: Query<&TabButton>, mut tab: ResMut<SettingsTab>, mut focus: ResMut<InputFocus>) {
+fn pick_tab(activate: On<Activate>, buttons: Query<&TabButton>, mut tab: ResMut<SettingsTab>, mut first: ResMut<FocusPanel>) {
     if let Ok(button) = buttons.get(activate.entity) {
         *tab = button.0;
+        // On to its controls: Tab goes through them from there.
+        first.0 = Some(button.0);
     }
-    release_focus(&mut focus);
+}
+
+/// The first control of the tab chosen takes the focus, in the order of Tab.
+fn focus_first_control(
+    mut first: ResMut<FocusPanel>,
+    panels: Query<(Entity, &TabPanel)>,
+    children: Query<&Children>,
+    tab_indices: Query<&bevy::input_focus::tab_navigation::TabIndex>,
+    mut focus: ResMut<InputFocus>,
+) {
+    let Some(tab) = first.0.take() else {
+        return;
+    };
+    fn first_in(entity: Entity, children: &Query<&Children>, tab_indices: &Query<&bevy::input_focus::tab_navigation::TabIndex>) -> Option<Entity> {
+        if tab_indices.get(entity).is_ok_and(|i| i.0 >= 0) {
+            return Some(entity);
+        }
+        children.get(entity).ok()?.iter().find_map(|child| first_in(child, children, tab_indices))
+    }
+    if let Some((panel, _)) = panels.iter().find(|(_, p)| p.0 == tab)
+        && let Some(control) = first_in(panel, &children, &tab_indices)
+    {
+        focus.set(control, bevy::input_focus::FocusCause::Navigated);
+    }
 }
 
 /// The panel of the tab picked, its button in the primary color.
 fn show_settings_tab(
     tab: Res<SettingsTab>,
-    mut panels: Query<(&TabPanel, &mut Node)>,
+    mut panels: Query<(&TabPanel, &mut Node, &mut Visibility)>,
     buttons: Query<(Entity, &TabButton)>,
     mut commands: Commands,
 ) {
-    for (panel, mut node) in &mut panels {
+    for (panel, mut node, mut visibility) in &mut panels {
         let display = if panel.0 == *tab { Display::Flex } else { Display::None };
         if node.display != display {
             node.display = display;
+        }
+        // Hidden too, so that Tab skips the controls of the other tabs.
+        let shown = if panel.0 == *tab { Visibility::Inherited } else { Visibility::Hidden };
+        if *visibility != shown {
+            *visibility = shown;
         }
     }
     for (entity, button) in &buttons {
@@ -2770,7 +3190,8 @@ fn show_hanzi(
     let show = |visible: bool| if visible { Display::Flex } else { Display::None };
     for (mut node, is_keyboard) in &mut typing {
         // The exercise area hides its own parts; the compact view has no keyboard.
-        let display = show(!drawing && !(is_keyboard && (progress.compact || !progress.show_keyboard)));
+        let hidden = progress.compact || progress.keyboard_collapsed;
+        let display = show(!drawing && !(is_keyboard && hidden));
         if node.display != display {
             node.display = display;
         }
@@ -2786,8 +3207,9 @@ fn show_hanzi(
 fn show_hands(
     progress: Res<Progress>,
     exercise: Res<Exercise>,
-    mut hands: Query<&mut Node, (With<HandsRoot>, Without<CompactSpacer>)>,
-    mut spacers: Query<&mut Node, With<CompactSpacer>>,
+    mut hands: Query<&mut Node, (With<HandsRoot>, Without<CompactSpacer>, Without<BottomSpacer>)>,
+    mut spacers: Query<&mut Node, (With<CompactSpacer>, Without<BottomSpacer>)>,
+    mut bottom: Query<&mut Node, With<BottomSpacer>>,
 ) {
     if !progress.is_changed() && !exercise.is_changed() {
         return;
@@ -2795,10 +3217,18 @@ fn show_hands(
     // At the end of a typing exercise the history and the summary take their room.
     let ended = progress.mode.is_typing() && exercise.tutor.query == TutorQuery::End;
     for mut node in &mut spacers {
-        node.display = if progress.compact && progress.mode.subject() == Subject::Typing { Display::Flex } else { Display::None };
+        node.display = if progress.compact && progress.mode.subject().is_typed() { Display::Flex } else { Display::None };
+    }
+    for mut node in &mut bottom {
+        node.display = if progress.mode.subject().is_typed() && !progress.compact { Display::None } else { Display::Flex };
     }
     // No hands in the hanzi and penmanship modes, nor in the Matrix.
-    let display = if progress.show_hands && !ended && progress.mode.subject() == Subject::Typing && progress.theme != ThemeMode::Matrix {
+    let display = if progress.show_hands
+        && !progress.keyboard_collapsed
+        && !ended
+        && progress.mode.subject().is_typed()
+        && progress.theme != ThemeMode::Matrix
+    {
         Display::Flex
     } else {
         Display::None
@@ -2808,6 +3238,65 @@ fn show_hands(
             node.display = display;
         }
     }
+}
+
+/// The folded strip instead of the keyboard and the hands, the button that folds or unfolds them.
+fn show_collapsed(
+    progress: Res<Progress>,
+    exercise: Res<Exercise>,
+    mut strips: Query<&mut Node, (With<CollapsedKeyboard>, Without<KeyboardToggle>, Without<ExerciseArea>)>,
+    mut toggles: Query<&mut Node, (With<KeyboardToggle>, Without<CollapsedKeyboard>, Without<ExerciseArea>)>,
+    mut areas: Query<&mut Node, (With<ExerciseArea>, Without<CollapsedKeyboard>, Without<KeyboardToggle>)>,
+    mut icons: Query<&mut crate::icons::IconNode, With<KeyboardToggleIcon>>,
+    mut tooltips: Query<&mut Tooltip, With<KeyboardToggle>>,
+) {
+    if !progress.is_changed() && !exercise.is_changed() {
+        return;
+    }
+    let collapsed = progress.keyboard_collapsed;
+    // Something to fold: the keyboard or the hands, not in the compact view of the phones.
+    let foldable = !progress.compact;
+    let show = |visible: bool| if visible { Display::Flex } else { Display::None };
+    for mut node in &mut strips {
+        let display = show(foldable && collapsed);
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    for mut node in &mut toggles {
+        let display = show(foldable);
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    // Folded, the text from the top: the line typed stays on its row, the lines done above it.
+    // Otherwise right over the keyboard. At the end of a typing exercise the words marked and the
+    // summary right under the results and their charts.
+    let ended = progress.mode.is_typing() && exercise.tutor.query == TutorQuery::End;
+    let justify = if (foldable && collapsed) || ended { JustifyContent::Start } else { JustifyContent::End };
+    for mut node in &mut areas {
+        if node.justify_content != justify {
+            node.justify_content = justify;
+        }
+    }
+    let icon = if collapsed { crate::icons::Icon::KeyboardUp } else { crate::icons::Icon::KeyboardDown };
+    for mut node in &mut icons {
+        if node.0 != icon {
+            node.0 = icon;
+        }
+    }
+    let tip = if collapsed { "Bring the keyboard back" } else { "Fold the keyboard away" };
+    for mut tooltip in &mut tooltips {
+        if tooltip.0 != tip {
+            *tooltip = Tooltip(tip);
+        }
+    }
+}
+
+fn toggle_keyboard(_: On<Activate>, mut progress: ResMut<Progress>, mut focus: ResMut<InputFocus>) {
+    progress.keyboard_collapsed = !progress.keyboard_collapsed;
+    progress.save();
+    release_focus(&mut focus);
 }
 
 fn display_char(c: char) -> String {
@@ -2945,6 +3434,10 @@ pub fn spawn_keycap(
         .id()
 }
 
+/// The basic lessons with too many keys for the line beside the label: their name and the number
+/// of their keys instead.
+const BIG_LESSONS: [(usize, &str); 2] = [(31, "Three letter rows"), (36, "Base layer and numbers")];
+
 #[allow(clippy::too_many_arguments)]
 fn update_lesson_label(
     exercise: Res<Exercise>,
@@ -2962,8 +3455,13 @@ fn update_lesson_label(
         return;
     }
     let mode = if progress.mode.is_typing() { exercise.mode } else { progress.mode };
-    let keys = lesson_keys(mode, &exercise, &layout.0);
+    let mut keys = lesson_keys(mode, &exercise, &layout.0);
+    let big_lesson = BIG_LESSONS.iter().find(|(l, _)| *l == exercise.lesson).map(|(_, name)| name);
     let text = match mode {
+        ExerciseMode::Basic if let Some(name) = big_lesson => {
+            let n = std::mem::take(&mut keys).len();
+            format!("Lesson {}/{N_BASIC_LESSONS}: {name}, {n} keys!", exercise.lesson)
+        }
         ExerciseMode::Basic => {
             format!("Lesson {}/{N_BASIC_LESSONS}", exercise.lesson)
         }
@@ -2974,18 +3472,31 @@ fn update_lesson_label(
         }
         ExerciseMode::Review => "Warm-up".into(),
         ExerciseMode::Adaptability => "Random words, your errors first".into(),
-        ExerciseMode::Velocity => "Random words of the dictionary".into(),
-        ExerciseMode::Fluidness => "Paragraphs, backspace fixes errors".into(),
+        ExerciseMode::Velocity => "Random words".into(),
+        ExerciseMode::Fluidness => "Paragraphs".into(),
         ExerciseMode::Quotes => "Famous quotes and their authors".into(),
         ExerciseMode::Affirmations => "Positive affirmations".into(),
+        ExerciseMode::Words => "Your words: each with its English, five times".into(),
+        ExerciseMode::Sentences => "A sentence of your words, its English and their meanings".into(),
         ExerciseMode::Custom if progress.pasted_text.trim().is_empty() => "Copy a text, then Paste text".into(),
         ExerciseMode::Custom => {
             let lines = crate::pasted::lines(&progress.pasted_text, |c| layout.0.locate(c).is_some());
             format!("Your text: part {}/{}", exercise.lesson, crate::pasted::parts(&lines))
         }
+        ExerciseMode::Book => {
+            let typeable = |c: char| layout.0.locate(c).is_some();
+            match crate::books::current_part(&progress.books, &typeable) {
+                // At the end of an exercise, the part after it.
+                // The book on a line, the chapter under it.
+                Ok((book, part)) => {
+                    format!("{}\n{} ({}/{}), {}%", book.title, part.chapter_title, part.chapter + 1, part.chapters, part.percent)
+                }
+                Err(_) => "Book".into(),
+            }
+        }
         ExerciseMode::Fingers if exercise.finger == 5 => "Thumbs".into(),
         ExerciseMode::Fingers => capitalize(finger_name(exercise.finger)),
-        ExerciseMode::BounceLeft | ExerciseMode::BounceRight => "aLtErNaTe".into(),
+        ExerciseMode::BounceLeft | ExerciseMode::BounceRight => mode.name().into(),
         ExerciseMode::Shortcuts => "Esc, arrows, Ctrl, Alt".into(),
         ExerciseMode::Penmanship => {
             let lesson = progress.penmanship.lesson;
@@ -2999,6 +3510,11 @@ fn update_lesson_label(
             let book = hanzi.levels.get(progress.hanzi.level).map(|l| (l.part, l.parts));
             book.map_or(String::new(), |(part, parts)| format!("Level {part}/{parts}"))
         }
+    };
+    // The exercises of the sections Fluency and Dexterity say where they are in theirs.
+    let text = match crate::lessons::exercise_place(mode) {
+        Some((section, i, n)) => format!("{section} {i}/{n}: {text}"),
+        None => text,
     };
     for mut label in &mut labels {
         if label.0 != text {
@@ -3128,6 +3644,7 @@ fn show_toolbar(
 /// look at them) would focus the first control, the "Touch typing" menu, then Space or Enter
 /// would open it. The same for a control left focused, by Esc closing its menu. In a panel Tab
 /// goes through its controls.
+#[allow(clippy::too_many_arguments)]
 fn keep_keys_off_the_menus(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -3135,15 +3652,43 @@ fn keep_keys_off_the_menus(
     panel: Res<Panel>,
     time: Res<Time<Real>>,
     popups: Query<&Visibility, With<FeathersMenuPopup>>,
+    overlays: Query<Entity, With<SettingsOverlay>>,
+    parents: Query<&ChildOf>,
+    tab_buttons: Query<(Entity, &TabButton)>,
+    tab: Res<SettingsTab>,
     mut focus: ResMut<InputFocus>,
     mut visible: ResMut<bevy::input_focus::InputFocusVisible>,
     mut focused_since: Local<Option<f64>>,
+    mut was_settings: Local<bool>,
 ) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let menu_open = popups.iter().any(|visibility| *visibility != Visibility::Hidden);
+    MENU_OPEN.store(menu_open, Relaxed);
+    let settings = *panel == Panel::Settings;
+    KEEP_FOCUS.store(settings, Relaxed);
+    if settings {
+        // Tab from nowhere, or from the toolbar, starts on the button of the tab shown.
+        let in_settings = focus.get().is_some_and(|f| overlays.iter().any(|o| f == o || parents.iter_ancestors(f).any(|a| a == o)));
+        if keys.just_pressed(KeyCode::Tab)
+            && !in_settings
+            && let Some((button, _)) = tab_buttons.iter().find(|(_, b)| b.0 == *tab)
+        {
+            focus.set(button, bevy::input_focus::FocusCause::Navigated);
+            visible.0 = true;
+        }
+        *was_settings = true;
+        *focused_since = None;
+        return;
+    }
+    // Closed: the control focused in them must not take the keys of the exercise.
+    if std::mem::take(&mut *was_settings) {
+        focus.clear();
+        visible.0 = false;
+    }
     if *panel != Panel::None {
         *focused_since = None;
         return;
     }
-    let menu_open = popups.iter().any(|visibility| *visibility != Visibility::Hidden);
     let pressing = mouse.get_pressed().next().is_some() || touches.iter().next().is_some();
     let tab = keys.just_pressed(KeyCode::Tab);
     if !tab && (focus.get().is_none() || menu_open || pressing) {
@@ -3160,14 +3705,49 @@ fn keep_keys_off_the_menus(
     }
 }
 
-/// F11: the full screen, the toolbar hides.
-fn full_screen(keys: Res<ButtonInput<KeyCode>>, mut window: Single<&mut Window>) {
+/// Where the window was before the full screen, put back for a moment after leaving it.
+#[derive(Default)]
+struct WindowedPlace {
+    /// The last place of the window out of the full screen.
+    place: Option<IVec2>,
+    /// Put back until then: the window manager moves the window as it leaves the full screen.
+    restore_until: Option<bevy::platform::time::Instant>,
+}
+
+/// F11: the full screen, the toolbar hides. Leaving it puts the window back where it was: on X11
+/// (XWayland, with a pen) the window came back at its first place, the middle of the screen.
+/// Wayland places the windows itself and ignores the place asked.
+fn full_screen(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut moves: MessageReader<bevy::window::WindowMoved>,
+    mut window: Single<&mut Window>,
+    mut state: Local<WindowedPlace>,
+) {
+    use bevy::window::{WindowMode, WindowPosition};
+    const RESTORE: std::time::Duration = std::time::Duration::from_millis(600);
+    let windowed = matches!(window.mode, WindowMode::Windowed);
+    let restoring = state.restore_until.is_some_and(|until| bevy::platform::time::Instant::now() < until);
+    for moved in moves.read() {
+        if windowed && !restoring {
+            state.place = Some(moved.position);
+        }
+    }
+    if restoring && let Some(place) = state.place {
+        if window.position != WindowPosition::At(place) {
+            window.position = WindowPosition::At(place);
+        }
+    } else {
+        state.restore_until = None;
+    }
     if keys.just_pressed(KeyCode::F11) {
-        window.mode = match window.mode {
-            bevy::window::WindowMode::Windowed => {
-                bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Current)
+        window.mode = if windowed {
+            WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Current)
+        } else {
+            state.restore_until = Some(bevy::platform::time::Instant::now() + RESTORE);
+            if let Some(place) = state.place {
+                window.position = WindowPosition::At(place);
             }
-            _ => bevy::window::WindowMode::Windowed,
+            WindowMode::Windowed
         };
     }
 }
@@ -3685,7 +4265,8 @@ mod tests {
         use bevy::window::PrimaryWindow;
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::input::InputPlugin, InputFocusPlugin, InputDispatchPlugin, TabNavigationPlugin))
-            .init_resource::<Panel>();
+            .init_resource::<Panel>()
+            .init_resource::<SettingsTab>();
         if keep_off {
             app.add_systems(Update, keep_keys_off_the_menus);
         }
@@ -3783,4 +4364,40 @@ mod tests {
             "Last time: Finger drill, right ring finger at 97.5%, passed, 5 minutes ago.\nUp next: Finger drill, right pinky."
         );
     }
+}
+
+/// The height left to the lines of the text: the window under the toolbar less the stats, the
+/// keyboard and the hint; its half when the translation is under the text. See [`crate::prompt::window`].
+fn measure_text_room(
+    scrolls: Query<(&ComputedNode, &Children), With<WindowScroll>>,
+    items: Query<(&ComputedNode, &Node, Has<ExerciseArea>)>,
+    translations: Query<&Node, With<crate::translate::TranslationPane>>,
+    mut room: ResMut<crate::prompt::TextRoom>,
+) {
+    let Ok((scroll, children)) = scrolls.single() else {
+        return;
+    };
+    let logical = |node: &ComputedNode| node.size().y * node.inverse_scale_factor();
+    // The row gaps of the scroll area and of the exercise area.
+    const SCROLL_GAP: f32 = 4.0;
+    const AREA_GAP: f32 = 10.0;
+    let mut left = logical(scroll);
+    let mut shown = 0usize;
+    for (node, style, area) in items.iter_many(children).flatten() {
+        if style.display == Display::None {
+            continue;
+        }
+        shown += 1;
+        if !area {
+            left -= logical(node);
+        }
+    }
+    left -= SCROLL_GAP * shown.saturating_sub(1) as f32 + crate::prompt::TEXT_TOP;
+    // The translation takes the lower half, under its rule.
+    if let Ok(style) = translations.single()
+        && style.display != Display::None
+    {
+        left = (left - AREA_GAP - 1.0 - crate::translate::RULE_GAP) / 2.0;
+    }
+    room.set_if_neq(crate::prompt::TextRoom(left.max(0.0).floor()));
 }

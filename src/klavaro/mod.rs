@@ -18,8 +18,6 @@ pub const BASIC_LESSONS: &str = include_str!("../../data/klavaro/basic_lessons.t
 pub const QWERTY_US_KBD: &str = include_str!("../../data/klavaro/qwerty_us.kbd");
 /// The word list of the velocity exercises, the "C" locale of Klavaro.
 pub const WORDS: &str = include_str!("../../data/klavaro/C.words");
-/// The paragraphs of the fluidness exercises, the "C" locale of Klavaro.
-pub const PARAGRAPHS: &str = include_str!("../../data/klavaro/C.paragraphs");
 
 /// The paragraph symbol Klavaro shows at the end of the lines, typed with Enter.
 pub const UPSYM: char = '\u{b6}';
@@ -27,8 +25,10 @@ pub const UPSYM: char = '\u{b6}';
 pub const HYPER_BACKSPACE: char = '\t';
 pub const BACKSPACE: char = '\u{8}';
 
-/// The number of lessons of the basic course in `basic_lessons.txt`.
-pub const N_BASIC_LESSONS: usize = 43;
+/// The number of lessons of the basic course in `basic_lessons.txt`. Klavaro has 43: its lesson
+/// 40 (`` ` - = ~ % ^ _ + `` at once) is the lessons 40 to 42 here, a pair of new keys each with
+/// the keys of the lesson before, see [`crate::progress::BASIC_COURSE`].
+pub const N_BASIC_LESSONS: usize = 45;
 
 const VOWELS: [char; 5] = ['a', 'e', 'i', 'o', 'u'];
 

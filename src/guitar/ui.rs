@@ -1,18 +1,19 @@
 //! The look shared by the screens: colors, fonts, buttons, the top bar with the microphone, the
 //! scrolling, and the screen state.
 use bevy::color::Mix;
+use bevy::feathers::theme::UiTheme;
 use bevy::input::mouse::MouseScrollPixelsPerLine;
-use bevy::picking::events::{PointerClick, PointerDrag, PointerScroll};
+use bevy::picking::events::{PointerDrag, PointerScroll};
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::{FontSize, FontSource};
 
-use crate::audio::{Mic, MicStatus};
-use crate::music::midi_name;
 
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Screen {
+    /// The guitar mode closed: the rest of claudralingo shows, see [`crate::ui::Panel::Guitar`].
     #[default]
+    Away,
     Menu,
     /// The list of the drill levels.
     Drills,
@@ -26,17 +27,23 @@ pub enum Screen {
     Find,
     /// The shapes of the fretboard, the first level of "Find them all".
     FindTutorial,
-    Settings,
     Stats,
     Help,
 }
 
 impl Screen {
+    /// The screens that listen to the microphone; the menus and the lists do not.
+    pub fn listens(self) -> bool {
+        matches!(self, Screen::Drill | Screen::Learn)
+    }
+
     /// Where Escape and the back button go: a drill back to the page it was opened from.
     pub fn back(self, drill_from: &ReturnTo) -> Screen {
         match self {
             Screen::Drill => drill_from.0,
             Screen::FindTutorial => Screen::Find,
+            // The menu of the guitar goes back to the main menu of claudralingo.
+            Screen::Menu | Screen::Away => Screen::Away,
             _ => Screen::Menu,
         }
     }
@@ -48,51 +55,51 @@ pub struct ReturnTo(pub Screen);
 
 impl Default for ReturnTo {
     fn default() -> Self {
-        ReturnTo(Screen::Drills)
+        ReturnTo(Screen::Menu)
     }
 }
 
 pub mod colors {
     use bevy::prelude::{Alpha, Color};
 
-    use crate::theme::current;
+    use crate::guitar::theme::current;
 
-    /// The colors of the theme in use, see [`crate::theme`].
+    /// The colors of the theme in use, see [`crate::guitar::theme`].
     pub fn bg() -> Color {
-        current().palette().bg
+        current().bg
     }
     pub fn panel() -> Color {
-        current().palette().panel
+        current().panel
     }
     pub fn button() -> Color {
-        current().palette().button
+        current().button
     }
     pub fn button_hover() -> Color {
-        current().palette().button_hover
+        current().button_hover
     }
     pub fn selected() -> Color {
-        current().palette().selected
+        current().selected
     }
     pub fn text() -> Color {
-        current().palette().text
+        current().text
     }
     pub fn dim() -> Color {
-        current().palette().dim
+        current().dim
     }
     pub fn accent() -> Color {
-        current().palette().accent
+        current().accent
     }
     pub fn ok() -> Color {
-        current().palette().ok
+        current().ok
     }
     pub fn bad() -> Color {
-        current().palette().bad
+        current().bad
     }
     pub fn reveal() -> Color {
-        current().palette().reveal
+        current().reveal
     }
     pub fn locked() -> Color {
-        current().palette().locked
+        current().locked
     }
     /// The staff: the panel with lines of the text color.
     pub fn paper() -> Color {
@@ -109,21 +116,25 @@ pub mod colors {
     pub const STRING: Color = Color::srgb(0.85, 0.81, 0.72);
     pub const INLAY: Color = Color::srgb(0.88, 0.85, 0.78);
 
-    /// Open, index, middle, ring and pinky, the same in every theme: yellow, aqua, violet and
-    /// deep blue, every pair apart for the color blind (OKLab delta E 8.4 at worst under protan,
-    /// 17 at worst for normal vision) on the dark and the light surfaces; the numbers are always
-    /// written on them too.
-    pub const FINGERS: [Color; 5] = [
-        Color::srgb(0.55, 0.55, 0.60),
-        Color::srgb_u8(0xc9, 0x85, 0x00),
-        Color::srgb_u8(0x19, 0x9e, 0x70),
-        Color::srgb_u8(0x90, 0x85, 0xe9),
-        Color::srgb_u8(0x00, 0x72, 0xb2),
-    ];
+    /// Open, index, middle, ring and pinky: the colors of the same fingers in the touch typing,
+    /// see [`crate::guitar::theme::Palette::fingers`].
+    pub fn finger(finger: usize) -> Color {
+        current().fingers[finger.min(4)]
+    }
 
     /// A note already played on the fretboard and in the tablature: neutral, not a finger color.
     pub fn played() -> Color {
         dim().with_alpha(0.7)
+    }
+
+    /// A note played right and in time, as a character typed right (`CHAR_CORRECT`).
+    pub fn correct() -> Color {
+        current().correct
+    }
+    /// A note played right after a wrong one, or off the beat, as a character retyped
+    /// (`CHAR_RETOUCHED`).
+    pub fn retouched() -> Color {
+        current().retouched
     }
 }
 
@@ -136,9 +147,16 @@ pub struct Fonts {
     /// Barlow Condensed SemiBold: the titles, the labels and the numbers, drawn for road signs
     /// read from afar as the screen is from the instrument.
     pub display: Handle<Font>,
+    /// The monospaced font of claudralingo: the numbers that change as one plays (the accuracy,
+    /// the frequency), each digit as wide as the others, so nothing moves.
+    pub mono: Handle<Font>,
 }
 
 impl Fonts {
+    pub fn mono(&self, size: f32) -> TextFont {
+        TextFont { font: FontSource::Handle(self.mono.clone()), font_size: FontSize::Px(size), ..default() }
+    }
+
     pub fn text(&self, size: f32) -> TextFont {
         TextFont { font: FontSource::Handle(self.regular.clone()), font_size: FontSize::Px(size), ..default() }
     }
@@ -173,12 +191,14 @@ pub mod size {
 pub struct Icons {
     pub star: Handle<Image>,
     pub gear: Handle<Image>,
+    /// A metronome: the case and its pendulum.
+    pub metronome: Handle<Image>,
 }
 
 impl FromWorld for Icons {
     fn from_world(world: &mut World) -> Self {
         let mut images = world.resource_mut::<Assets<Image>>();
-        Icons { star: images.add(star_image(64)), gear: images.add(gear_image(64)) }
+        Icons { star: images.add(star_image(64)), gear: images.add(gear_image(64)), metronome: images.add(metronome_image(64)) }
     }
 }
 
@@ -242,11 +262,39 @@ fn gear_image(size: u32) -> Image {
     })
 }
 
-/// Three stars, `earned` of them lit.
+/// A metronome: the outline of its case, a pyramid on a base, and the pendulum leaning right
+/// with its weight.
+fn metronome_image(size: u32) -> Image {
+    fn near_segment(p: Vec2, a: Vec2, b: Vec2, width: f32) -> bool {
+        let ab = b - a;
+        let t = ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0);
+        (a + ab * t).distance(p) <= width / 2.0
+    }
+    shape_image(size, |p| {
+        let (top, bottom) = (0.08, 0.86);
+        let half = |y: f32, inset: f32| 0.13 + (y - top) / (bottom - top) * 0.25 - inset;
+        let in_case = |inset: f32| p.y >= top + inset && p.y <= bottom - inset * 0.5 && (p.x - 0.5).abs() <= half(p.y, inset);
+        let outline = in_case(0.0) && !in_case(0.085);
+        let base = (0.84..=0.95).contains(&p.y) && (p.x - 0.5).abs() <= 0.42;
+        let pivot = Vec2::new(0.5, 0.74);
+        let tip = Vec2::new(0.74, 0.14);
+        let pendulum = near_segment(p, pivot, tip, 0.075);
+        let weight = p.distance(pivot.lerp(tip, 0.6)) <= 0.08;
+        outline || base || pendulum || weight
+    })
+}
+
+/// The color of `earned` stars: Good, Great, Legendary, the grades of claudralingo.
+pub fn star_color(earned: u8) -> Color {
+    let grades = crate::guitar::theme::current().grades;
+    grades[(earned.clamp(1, 3) - 1) as usize]
+}
+
+/// Three stars, `earned` of them lit in the color of their grade.
 pub fn spawn_stars(parent: &mut ChildSpawnerCommands, earned: u8, size: f32, icons: &Icons) {
     parent.spawn((Node { flex_direction: FlexDirection::Row, column_gap: px(1), ..default() }, Pickable::IGNORE)).with_children(|row| {
         for n in 0..3 {
-            let color = if n < earned { STAR } else { colors::dim().with_alpha(0.35) };
+            let color = if n < earned { star_color(earned) } else { colors::dim().with_alpha(0.35) };
             row.spawn((
                 Node { width: px(size), height: px(size), ..default() },
                 ImageNode::new(icons.star.clone()).with_color(color),
@@ -256,8 +304,6 @@ pub fn spawn_stars(parent: &mut ChildSpawnerCommands, earned: u8, size: f32, ico
     });
 }
 
-/// The gold of the stars, the same in every theme.
-pub const STAR: Color = Color::srgb(1.0, 0.78, 0.16);
 
 /// A button: its colors at rest and under the pointer.
 #[derive(Component, Clone, Copy)]
@@ -265,14 +311,6 @@ pub struct Btn {
     pub color: Color,
     pub hover: Color,
 }
-
-/// The text of the microphone in the top bar.
-#[derive(Component)]
-struct MicText;
-
-/// The bar of the microphone level.
-#[derive(Component)]
-struct MicLevel;
 
 /// A node scrolled by the wheel and by dragging.
 #[derive(Component)]
@@ -299,9 +337,10 @@ impl Plugin for UiPlugin {
         app.init_state::<Screen>()
             .init_resource::<ReturnTo>()
             .init_resource::<ScrollMemory>()
+            .add_message::<RestartDrill>()
+            .add_message::<StepDrill>()
             .add_systems(Update, (screen_changed, restore_scroll, remember_scroll).chain())
-            .add_systems(Startup, setup)
-            .add_systems(Update, (hover_buttons, update_mic, escape_goes_back, apply_theme, fill_gears));
+            .add_systems(Update, (navigable_buttons, hover_buttons, escape_goes_back, apply_theme));
     }
 
     /// The fonts are there before the first screen is entered, which happens before `Startup`.
@@ -312,36 +351,40 @@ impl Plugin for UiPlugin {
 
 impl FromWorld for Fonts {
     fn from_world(world: &mut World) -> Self {
+        let mono = world.resource::<AssetServer>().load(bevy::feathers::constants::fonts::MONO);
         let mut fonts = world.resource_mut::<Assets<Font>>();
         let mut load = |bytes: &[u8]| fonts.add(Font::from_bytes(bytes.to_vec()));
         Fonts {
-            regular: load(include_bytes!("../assets/fonts/FiraSans-Regular.ttf")),
-            bold: load(include_bytes!("../assets/fonts/FiraSans-Bold.ttf")),
-            music: load(include_bytes!("../assets/fonts/NotoMusic-Regular.ttf")),
-            display: load(include_bytes!("../assets/fonts/BarlowCondensed-SemiBold.ttf")),
+            regular: load(include_bytes!("../../assets/guitar/fonts/FiraSans-Regular.ttf")),
+            bold: load(include_bytes!("../../assets/guitar/fonts/FiraSans-Bold.ttf")),
+            music: load(include_bytes!("../../assets/guitar/fonts/NotoMusic-Regular.ttf")),
+            display: load(include_bytes!("../../assets/guitar/fonts/BarlowCondensed-SemiBold.ttf")),
+            mono,
         }
     }
 }
 
-fn setup(mut commands: Commands) {
-    commands.spawn((Camera2d, Camera { clear_color: ClearColorConfig::Custom(colors::bg()), ..default() }));
-}
-
-/// Another theme: the background, and the screen spawned again in its colors.
-fn apply_theme(
-    settings: Res<crate::settings::Settings>,
-    mut cameras: Query<&mut Camera>,
-    screen: Res<State<Screen>>,
-    mut next: ResMut<NextState<Screen>>,
-) {
-    if !settings.is_changed() || settings.theme == crate::theme::current() {
+/// The theme of claudralingo changed: the guitar takes its colors, and the screen is spawned
+/// again in them. The camera and its clear color are claudralingo's.
+fn apply_theme(theme: Res<UiTheme>, screen: Res<State<Screen>>, mut next: ResMut<NextState<Screen>>) {
+    if !theme.is_changed() {
         return;
     }
-    crate::theme::set(settings.theme);
-    for mut camera in &mut cameras {
-        camera.clear_color = ClearColorConfig::Custom(colors::bg());
+    crate::guitar::theme::set(crate::guitar::theme::of_theme(&theme));
+    if *screen.get() != Screen::Away {
+        next.set(*screen.get());
     }
-    next.set(*screen.get());
+}
+
+/// Every button of the guitar is an item of the arrows and Enter, see [`crate::nav`]; a click
+/// chooses it as Enter does.
+fn navigable_buttons(buttons: Query<Entity, Added<Btn>>, mut commands: Commands) {
+    for entity in &buttons {
+        commands
+            .entity(entity)
+            .insert((crate::nav::NavItem(crate::ui::Panel::Guitar), crate::nav::ring(None)))
+            .observe(crate::nav::click_chooses);
+    }
 }
 
 fn hover_buttons(mut buttons: Query<(&Hovered, &Btn, &mut BackgroundColor), Changed<Hovered>>) {
@@ -350,10 +393,23 @@ fn hover_buttons(mut buttons: Query<(&Hovered, &Btn, &mut BackgroundColor), Chan
     }
 }
 
-fn escape_goes_back(keys: Res<ButtonInput<KeyCode>>, screen: Res<State<Screen>>, from: Res<ReturnTo>, mut next: ResMut<NextState<Screen>>) {
-    if keys.just_pressed(KeyCode::Escape) && *screen.get() != Screen::Menu {
-        next.set(screen.get().back(&from));
+/// Esc goes back a screen; out of a drill it takes two, as out of a typing lesson
+/// ([`crate::home::SecondEscape`]).
+fn escape_goes_back(
+    keys: Res<ButtonInput<KeyCode>>,
+    screen: Res<State<Screen>>,
+    from: Res<ReturnTo>,
+    time: Res<Time<Real>>,
+    mut second: ResMut<crate::home::SecondEscape>,
+    mut next: ResMut<NextState<Screen>>,
+) {
+    if !keys.just_pressed(KeyCode::Escape) || *screen.get() == Screen::Away {
+        return;
     }
+    if *screen.get() == Screen::Drill && !second.pressed(time.elapsed_secs_f64(), "leave the lesson") {
+        return;
+    }
+    next.set(screen.get().back(&from));
 }
 
 /// A text bundle.
@@ -405,135 +461,149 @@ pub fn small_button(text: impl Into<String>, fonts: &Fonts) -> impl Bundle {
 /// viewport units: the percentages of a root node grow with the content, and the scroll areas
 /// under it would never scroll.
 pub fn screen_root(screen: Screen) -> impl Bundle {
-    (Node { width: vw(100), height: vh(100), flex_direction: FlexDirection::Column, ..default() }, DespawnOnExit(screen))
+    (
+        Node { position_type: PositionType::Absolute, width: vw(100), height: vh(100), flex_direction: FlexDirection::Column, ..default() },
+        // Over the panels of claudralingo, opaque: the trainer under it stays put.
+        GlobalZIndex(60),
+        BackgroundColor(colors::bg()),
+        DespawnOnExit(screen),
+    )
 }
 
-/// The bar on top of every screen: back, the title, the microphone.
+/// The bar on top of every guitar screen, the toolbar of the typing: its pane color, its icons
+/// (the main menu at the left, the lessons, the statistics and the help at the right) and the
+/// name of the screen in the middle, dim. A drill hides it while a round is played, keeping its
+/// place, as the typing does; see [`TopBar`].
 pub fn spawn_top_bar(parent: &mut ChildSpawnerCommands, title: &str, screen: Screen, fonts: &Fonts) {
+    spawn_bar(parent, title, None, screen, fonts);
+}
+
+/// The top bar of a drill: the lesson between ‹ and › as in the typing ("Sequence 03/48" and
+/// its finger order), the circling arrow, and the gear of the metronome section by the stats.
+pub fn spawn_drill_bar(parent: &mut ChildSpawnerCommands, title: &str, keys: &str, fonts: &Fonts) {
+    spawn_bar(parent, title, Some(keys), Screen::Drill, fonts);
+}
+
+fn spawn_bar(parent: &mut ChildSpawnerCommands, title: &str, keys: Option<&str>, screen: Screen, fonts: &Fonts) {
+    use crate::icons::Icon;
     parent
         .spawn((
             Node {
                 width: percent(100),
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
-                column_gap: px(12),
-                padding: UiRect::axes(px(12), px(8)),
+                column_gap: px(8),
+                padding: UiRect::all(px(8)),
+                flex_shrink: 0.0,
                 ..default()
             },
-            BackgroundColor(colors::panel()),
+            bevy::feathers::theme::ThemeBackgroundColor(bevy::feathers::tokens::PANE_HEADER_BG),
+            TopBar,
         ))
         .with_children(|bar| {
+            bar.spawn(icon_button(Icon::Home)).observe(|_: On<crate::nav::Chosen>, mut next: ResMut<NextState<Screen>>| next.set(Screen::Away));
+            bar.spawn(Node { flex_grow: 1.0, ..default() });
+            if keys.is_some() {
+                bar.spawn((icon_frame(), children![label("‹", fonts.bold(18.0), colors::text())]))
+                    .observe(|_: On<crate::nav::Chosen>, mut step: MessageWriter<StepDrill>| {
+                        step.write(StepDrill { forward: false });
+                    });
+            }
+            bar.spawn(label(title, fonts.text(15.0), colors::dim()));
+            if let Some(keys) = keys.filter(|k| !k.is_empty()) {
+                bar.spawn(label(keys, fonts.bold(15.0), colors::text()));
+            }
+            if keys.is_some() {
+                bar.spawn((icon_frame(), children![label("›", fonts.bold(18.0), colors::text())]))
+                    .observe(|_: On<crate::nav::Chosen>, mut step: MessageWriter<StepDrill>| {
+                        step.write(StepDrill { forward: true });
+                    });
+            }
+            if screen == Screen::Drill {
+                bar.spawn(icon_button(Icon::Restart)).observe(|_: On<crate::nav::Chosen>, mut restart: MessageWriter<RestartDrill>| {
+                    restart.write(RestartDrill);
+                });
+            }
+            bar.spawn(Node { flex_grow: 1.0, ..default() });
             if screen != Screen::Menu {
-                bar.spawn(button("< Back", fonts, colors::button())).observe(
-                    move |_: On<PointerClick>, from: Res<ReturnTo>, mut next: ResMut<NextState<Screen>>| {
-                        next.set(screen.back(&from));
+                bar.spawn(icon_button(Icon::Lessons)).observe(move |_: On<crate::nav::Chosen>, mut next: ResMut<NextState<Screen>>| next.set(Screen::Menu));
+            }
+            if screen != Screen::Stats {
+                bar.spawn(icon_button(Icon::Stats)).observe(|_: On<crate::nav::Chosen>, mut next: ResMut<NextState<Screen>>| next.set(Screen::Stats));
+            }
+            // The speaker of a drill: each note sounds at its time, on or off (lit when on).
+            if screen == Screen::Drill {
+                bar.spawn((icon_button(Icon::Listen), PlayNotesButton)).observe(
+                    |_: On<crate::nav::Chosen>, mut settings: ResMut<crate::guitar::settings::Settings>| {
+                        settings.reference_notes = !settings.reference_notes;
+                        settings.save();
                     },
                 );
             }
-            bar.spawn(label(title, fonts.display(size::TITLE), colors::text()));
-            bar.spawn(Node { flex_grow: 1.0, ..default() });
-            bar.spawn((label("", fonts.text(15.0), colors::dim()), MicText));
-            bar.spawn((
-                Node { width: px(70), height: px(8), border_radius: BorderRadius::all(px(4)), overflow: Overflow::clip(), ..default() },
-                BackgroundColor(colors::button()),
-                Pickable::IGNORE,
-            ))
-            .with_children(|track| {
-                track.spawn((
-                    Node { width: percent(0), height: percent(100), ..default() },
-                    BackgroundColor(colors::ok()),
-                    MicLevel,
-                    Pickable::IGNORE,
-                ));
-            });
-            // The statistics, the help and the settings, from anywhere.
-            for (target, kind) in [(Screen::Stats, BarIcon::Stats), (Screen::Help, BarIcon::Help), (Screen::Settings, BarIcon::Settings)] {
-                if target == screen {
-                    continue;
-                }
+            // The metronome of a drill opens its section: the clicks, the tempo and the target.
+            if screen == Screen::Drill {
+                bar.spawn(icon_button(Icon::Metronome)).observe(|_: On<crate::nav::Chosen>, mut settings: ResMut<crate::guitar::settings::Settings>| {
+                    settings.metronome_panel = !settings.metronome_panel;
+                    settings.save();
+                });
+            }
+            if screen != Screen::Help {
                 bar.spawn((
-                    Node {
-                        width: px(40),
-                        height: px(36),
-                        border_radius: BorderRadius::all(px(6)),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::End,
-                        column_gap: px(3),
-                        padding: UiRect::bottom(px(if kind == BarIcon::Help { 2.0 } else { 9.0 })),
-                        ..default()
-                    },
-                    BackgroundColor(colors::button()),
-                    Btn { color: colors::button(), hover: colors::button_hover() },
-                    Hovered::default(),
+                    icon_frame(),
+                    children![label("?", fonts.bold(17.0), colors::text())],
                 ))
-                .with_children(|b| match kind {
-                    BarIcon::Stats => {
-                        for height in [9.0, 15.0, 12.0] {
-                            b.spawn((
-                                Node { width: px(5), height: px(height), ..default() },
-                                BackgroundColor(colors::text()),
-                                Pickable::IGNORE,
-                            ));
-                        }
-                    }
-                    BarIcon::Help => {
-                        b.spawn(label("?", fonts.display(size::TITLE), colors::text()));
-                    }
-                    BarIcon::Settings => {
-                        b.spawn((
-                            Node { width: px(22), height: px(22), margin: UiRect::bottom(px(-2)), ..default() },
-                            GearSlot,
-                            Pickable::IGNORE,
-                        ));
-                    }
-                })
-                .observe(move |_: On<PointerClick>, mut next: ResMut<NextState<Screen>>| next.set(target));
+                .observe(|_: On<crate::nav::Chosen>, mut next: ResMut<NextState<Screen>>| next.set(Screen::Help));
             }
         });
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BarIcon {
-    Stats,
-    Help,
-    Settings,
-}
-
-/// Where the gear of the settings goes, its image added by [`fill_gears`].
+/// The top bar of a guitar screen, hidden in the middle of a round of a drill.
 #[derive(Component)]
-struct GearSlot;
+pub struct TopBar;
 
-fn fill_gears(mut commands: Commands, slots: Query<Entity, Added<GearSlot>>, icons: Res<Icons>) {
-    for slot in &slots {
-        commands.entity(slot).insert(ImageNode::new(icons.gear.clone()).with_color(colors::text()));
-    }
+/// The speaker of the top bar of a drill, lit while the notes sound on the speaker.
+#[derive(Component)]
+pub struct PlayNotesButton;
+
+/// The circling arrow of the top bar, or F5: the round of the drill again.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct RestartDrill;
+
+/// The ‹ › of the top bar of a drill: the lesson before or after on its page.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct StepDrill {
+    pub forward: bool,
 }
 
-fn update_mic(
-    mic: Res<Mic>,
-    mut texts: Query<&mut Text, With<MicText>>,
-    mut levels: Query<&mut Node, With<MicLevel>>,
-    added: Query<(), Added<MicText>>,
-) {
-    if !mic.is_changed() && added.is_empty() {
-        return;
-    }
-    let shown = match (&mic.status, mic.note) {
-        (MicStatus::Listening, Some(note)) => format!("Hearing {}", midi_name(note)),
-        (MicStatus::Listening, None) => "Listening".to_string(),
-        (status, _) => status.describe(),
-    };
-    for mut text in &mut texts {
-        if text.0 != shown {
-            text.0 = shown.clone();
-        }
-    }
-    // A logarithmic meter from -60 dB.
-    let db = 20.0 * mic.level.max(1e-6).log10();
-    let fill = ((db + 60.0) / 60.0).clamp(0.0, 1.0) * 100.0;
-    for mut node in &mut levels {
-        node.width = percent(fill);
-    }
+/// A square button of the top bar, as the buttons of the typing's toolbar.
+fn icon_frame() -> impl Bundle {
+    (
+        Node {
+            width: px(36),
+            height: px(32),
+            border_radius: BorderRadius::all(px(6)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(colors::button()),
+        Btn { color: colors::button(), hover: colors::button_hover() },
+        Hovered::default(),
+        crate::nav::NavBar,
+    )
+}
+
+/// A button with one of claudralingo's icons ([`crate::icons`]), the typing's.
+fn icon_button(icon: crate::icons::Icon) -> impl Bundle {
+    (
+        icon_frame(),
+        children![(
+            Node { width: px(crate::icons::SHOWN), height: px(crate::icons::SHOWN), ..default() },
+            ImageNode::default(),
+            crate::icons::IconNode(icon),
+            Pickable::IGNORE,
+        )],
+    )
 }
 
 fn screen_changed(mut transitions: MessageReader<StateTransitionEvent<Screen>>, mut memory: ResMut<ScrollMemory>) {
@@ -575,8 +645,10 @@ pub fn scroll_on_wheel(
     mut areas: Query<(&ComputedNode, &mut ScrollPosition), With<Scrollable>>,
 ) {
     scroll.propagate(false);
-    // With Ctrl the wheel zooms, see `crate::zoom`.
-    if crate::zoom::ctrl_held(&keys) {
+    // With Ctrl (Cmd on macOS) the wheel zooms, see `crate::zoom`.
+    if keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
+        || (cfg!(target_os = "macos") && keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight]))
+    {
         return;
     }
     let delta = scroll.to_pixels(&ratio);

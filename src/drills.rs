@@ -5,9 +5,48 @@ use crate::layout::{Layout, Row};
 
 /// The accuracy to call a drill done, the goal of Klavaro's basic course.
 pub const GOAL_ACCURACY: f64 = 95.0;
-/// The pinky tires: the drills are short.
+/// The lines drawn before [`fit_to_stamina`] cuts them to what the fingers take.
+const MAX_LINES: usize = 16;
+/// The lines of the thumbs drill.
 const N_LINES: usize = 4;
 const WORDS_PER_LINE: usize = 8;
+/// An exercise keeps at least these lines, however tired the finger.
+const MIN_LINES: usize = 2;
+
+/// The keystrokes a finger takes in one exercise: the index and the middle finger the most, the
+/// ring finger less, the pinky, the weakest finger, half of the index. The thumbs (Space,
+/// Enter) are not counted. A design choice: the pinky is the weakest finger and tires first, the
+/// ring finger is the least independent; a drill of the strong fingers goes on longer, one of
+/// the pinkies stops before the hand hurts.
+pub fn finger_budget(finger: u8) -> usize {
+    match finger {
+        1 | 9 => 140,
+        2 | 8 => 200,
+        3 | 4 | 6 | 7 => 280,
+        _ => usize::MAX,
+    }
+}
+
+/// The whole lines of `text` while no finger goes over its [`finger_budget`], at least
+/// [`MIN_LINES`]. A drill of the pinkies ends sooner than one of the index fingers.
+pub fn fit_to_stamina(text: &str, layout: &Layout) -> String {
+    let mut load = [0usize; 10];
+    let mut fitted = String::new();
+    for (i, line) in text.split_inclusive('\n').enumerate() {
+        let mut next = load;
+        for c in line.chars() {
+            if let Some(finger) = layout.finger_of(c) {
+                next[finger as usize] += 1;
+            }
+        }
+        if i >= MIN_LINES && (1..=9u8).any(|f| next[f as usize] > finger_budget(f)) {
+            break;
+        }
+        load = next;
+        fitted.push_str(line);
+    }
+    fitted
+}
 /// The chance to change of row on each key, the drills are about moving the finger.
 const ROW_CHANGE: f64 = 0.75;
 
@@ -30,7 +69,7 @@ pub fn draw_finger_drill(layout: &Layout, finger: u8) -> String {
     }
     let mut text = String::new();
     let mut last = rand_below(keys.len());
-    for _ in 0..N_LINES {
+    for _ in 0..MAX_LINES {
         for w in 0..WORDS_PER_LINE {
             for _ in 0..5 {
                 last = next_key(&keys, last);
@@ -40,7 +79,7 @@ pub fn draw_finger_drill(layout: &Layout, finger: u8) -> String {
         }
         text.push('\n');
     }
-    text
+    fit_to_stamina(&text, layout)
 }
 
 /// Another key of the finger, most of the time on another row.
@@ -91,12 +130,14 @@ pub fn bounce_keys(layout: &Layout, left: bool) -> (Vec<char>, Vec<Vec<char>>) {
     (middle_keys, columns)
 }
 
+/// As many words on a line of the finger bounce as in the basic lessons.
+const WORDS_PER_BOUNCE_LINE: usize = 9;
+
 /// The finger bounce of a hand: the middle finger presses a key, the index runs down its column
 /// (top, home, bottom row), the middle finger goes to its next row, the index runs again, for
 /// both index columns. Then the same moves in a random order. The case alternates on every
 /// letter: on a keyboard with auto shift every other key is held a moment longer.
 pub fn draw_bounce(layout: &Layout, left: bool) -> String {
-    const WORDS_PER_BOUNCE_LINE: usize = 6;
     let (middle_keys, columns) = bounce_keys(layout, left);
     let index_keys: Vec<char> = columns.concat();
     if middle_keys.is_empty() || index_keys.len() < 3 {
@@ -109,7 +150,9 @@ pub fn draw_bounce(layout: &Layout, left: bool) -> String {
         }
     }
     let n_ordered = words.len();
-    while words.len() < n_ordered + N_LINES * WORDS_PER_BOUNCE_LINE {
+    // Every line as long as the others: the ordered bounces start the first line, the random
+    // ones fill it and the next lines.
+    while words.len() < (n_ordered.div_ceil(WORDS_PER_BOUNCE_LINE) + MAX_LINES) * WORDS_PER_BOUNCE_LINE {
         let mut keys = index_keys.clone();
         fastrand::shuffle(&mut keys);
         let m = middle_keys[rand_below(middle_keys.len())];
@@ -122,26 +165,33 @@ pub fn draw_bounce(layout: &Layout, left: bool) -> String {
             let upper = (i + j) % 2 == 1;
             text.push(if upper { layout.shifted(*c) } else { *c });
         }
-        // The ordered bounces on the first lines, then the random ones.
-        let line_end = if i < n_ordered {
-            i + 1 == n_ordered
-        } else {
-            (i + 1 - n_ordered).is_multiple_of(WORDS_PER_BOUNCE_LINE)
-        };
-        if line_end || i + 1 == words.len() {
+        if (i + 1).is_multiple_of(WORDS_PER_BOUNCE_LINE) || i + 1 == words.len() {
             text.push(UPSYM);
             text.push('\n');
         } else {
             text.push(' ');
         }
     }
-    text
+    fit_to_stamina(&text, layout)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::layout::LayoutId;
+
+    #[test]
+    fn bounce_lines_have_the_same_number_of_words() {
+        for id in LayoutId::ALL {
+            let layout = id.build();
+            for left in [true, false] {
+                let text = draw_bounce(&layout, left);
+                for line in text.lines() {
+                    assert_eq!(line.split(' ').count(), WORDS_PER_BOUNCE_LINE, "{line:?} on {id:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn drills_only_use_the_finger() {
@@ -178,6 +228,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The keystrokes of each finger in a text.
+    fn loads(text: &str, layout: &Layout) -> [usize; 10] {
+        let mut load = [0; 10];
+        for f in text.chars().filter_map(|c| layout.finger_of(c)) {
+            load[f as usize] += 1;
+        }
+        load
+    }
+
+    #[test]
+    fn the_pinky_drill_is_shorter_than_the_index_drill() {
+        let layout = LayoutId::Corne36.build();
+        let pinky = draw_finger_drill(&layout, 1);
+        let ring = draw_finger_drill(&layout, 2);
+        let index = draw_finger_drill(&layout, 4);
+        assert!(pinky.lines().count() < ring.lines().count(), "{pinky}\n{ring}");
+        assert!(ring.lines().count() < index.lines().count(), "{ring}\n{index}");
+        for (text, finger) in [(&pinky, 1), (&ring, 2), (&index, 4)] {
+            assert!(loads(text, &layout)[finger] <= finger_budget(finger as u8));
+        }
+    }
+
+    #[test]
+    fn the_bounces_are_as_long_as_a_lesson() {
+        let layout = LayoutId::Corne36.build();
+        for left in [true, false] {
+            let text = draw_bounce(&layout, left);
+            let letters = text.chars().filter(|c| c.is_alphabetic()).count();
+            assert!(letters >= 300, "{letters} letters:\n{text}");
+            let load = loads(&text, &layout);
+            assert!((1..=9).all(|f| load[f] <= finger_budget(f as u8)), "{load:?}");
+        }
+    }
+
+    #[test]
+    fn a_pinky_lesson_stops_at_the_budget_of_the_pinky() {
+        let layout = LayoutId::Corne36.build();
+        // Every key of both pinkies: a lesson of 8 lines.
+        let keys: Vec<char> = [1, 9].iter().flat_map(|f| layout.finger_chars(*f)).map(|(c, _)| c).collect();
+        let pinkies = crate::klavaro::basic::draw_mixed(&keys, &[], &[]);
+        let fitted = fit_to_stamina(&pinkies, &layout);
+        assert!(fitted.lines().count() < pinkies.lines().count());
+        assert!(fitted.lines().count() >= MIN_LINES);
+        let load = loads(&fitted, &layout);
+        assert!(load[1] <= finger_budget(1) && load[9] <= finger_budget(9), "{load:?}");
     }
 
     #[test]

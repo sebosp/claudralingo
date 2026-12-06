@@ -5,7 +5,7 @@
 //! A drill climbs the strings from the lowest to the highest, moves one fret up the neck and comes
 //! back down with the fingers in the reverse order. The orders that are rotations of each other
 //! (1-2-3-4, 2-3-4-1, 3-4-1-2, 4-1-2-3) are the same loop once repeated: one of them is a drill.
-use crate::music::{Instrument, Position, Spelled};
+use crate::guitar::music::{Instrument, Position, Spelled};
 
 /// Index, middle, ring and pinky.
 pub const FINGER_NAMES: [&str; 5] = ["open", "index", "middle", "ring", "pinky"];
@@ -120,38 +120,39 @@ pub fn order_name(order: &[u8; 4]) -> String {
 /// The notes of a shape in a finger order on an instrument: up the strings at the start fret, one
 /// fret higher and down the strings with the fingers in the reverse order. `shifts` repeats the
 /// up and down further up the neck.
-pub fn shape_steps(shape: &Shape, order: [u8; 4], instrument: &Instrument, shifts: u8) -> Vec<Step> {
+/// The frets of an octave: a sequence climbs until its first finger plays its start an octave up.
+pub const OCTAVE: u8 = 12;
+/// The last fret of the necks, the drills never go past it.
+pub const LAST_FRET: u8 = 24;
+
+/// A shape across the strings, up and back down, one fret higher at each turn: up from its
+/// start fret, down one fret higher, up again one higher... until the first finger has gone up
+/// the strings an octave higher and come back down one fret above: from fret 1, the last trips
+/// are 13-14-15-16 up and 17-16-15-14 down. The whole neck is used whatever the frets shown.
+pub fn shape_steps(shape: &Shape, order: [u8; 4], instrument: &Instrument) -> Vec<Step> {
     let strings = instrument.strings();
     let reversed = {
         let mut r = order;
         r.reverse();
         r
     };
-    // The highest fret of a finger stays on the board.
     let span = shape.offsets[3];
-    let max_start = instrument.frets.saturating_sub(span).max(1);
+    let max_start = LAST_FRET.saturating_sub(span).max(1);
+    let first = shape.start_fret.min(max_start);
+    // Up at the octave, back down one fret above it.
+    let last = first + OCTAVE + 1;
     let mut out = Vec::new();
-    for shift in 0..shifts.max(1) {
-        let up_fret = (shape.start_fret + 2 * shift).min(max_start);
-        let down_fret = (up_fret + 1).min(max_start);
-        match shape.kind {
-            ShapeKind::OneString => {
-                for string in 0..strings {
-                    push_cell(&mut out, string, string, up_fret, shape, &order);
-                }
-                for string in (0..strings).rev() {
-                    push_cell(&mut out, string, string, down_fret, shape, &reversed);
-                }
-            }
-            ShapeKind::Anchor { skip } => {
-                let anchors = strings.saturating_sub(skip);
-                for anchor in 0..anchors {
-                    push_cell(&mut out, anchor, anchor + skip, up_fret, shape, &order);
-                }
-                for anchor in (0..anchors).rev() {
-                    push_cell(&mut out, anchor, anchor + skip, down_fret, shape, &reversed);
-                }
-            }
+    for (turn, fret) in (first..=last).enumerate() {
+        let fret = fret.min(max_start);
+        let up = turn % 2 == 0;
+        let order = if up { &order } else { &reversed };
+        let cells: Vec<(usize, usize)> = match shape.kind {
+            ShapeKind::OneString => (0..strings).map(|s| (s, s)).collect(),
+            ShapeKind::Anchor { skip } => (0..strings.saturating_sub(skip)).map(|a| (a, a + skip)).collect(),
+        };
+        let cells: Vec<(usize, usize)> = if up { cells } else { cells.into_iter().rev().collect() };
+        for (index_string, other_string) in cells {
+            push_cell(&mut out, index_string, other_string, fret, shape, order);
         }
     }
     out
@@ -215,7 +216,7 @@ pub fn shift_steps(growth: u8, instrument: &Instrument) -> Vec<Step> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::music::{InstrumentKind, TuningPreset};
+    use crate::guitar::music::{InstrumentKind, TuningPreset};
 
     fn guitar() -> Instrument {
         Instrument::new(InstrumentKind::Guitar, 6, TuningPreset::Standard, 12)
@@ -240,8 +241,14 @@ mod tests {
 
     #[test]
     fn first_drill() {
-        let steps = shape_steps(&SHAPES[0], [1, 2, 3, 4], &guitar(), 1);
-        assert_eq!(steps.len(), 48);
+        let steps = shape_steps(&SHAPES[0], [1, 2, 3, 4], &guitar());
+        // Up at fret 1, down at 2, ... up at 13, down at 14: fourteen trips of 24, the pinky up to 17.
+        assert_eq!(steps.len(), 14 * 24);
+        assert_eq!(steps.iter().map(|s| s.position.fret).max(), Some(17));
+        let last_up: Vec<u8> = steps[12 * 24..12 * 24 + 4].iter().map(|s| s.position.fret).collect();
+        assert_eq!(last_up, [13, 14, 15, 16]);
+        let last_down: Vec<u8> = steps[13 * 24..13 * 24 + 4].iter().map(|s| s.position.fret).collect();
+        assert_eq!(last_down, [17, 16, 15, 14]);
         // Low E string, frets 1 2 3 4 with the index to the pinky.
         let first: Vec<(usize, u8, u8)> = steps[..4].iter().map(|s| (s.position.string, s.position.fret, s.finger)).collect();
         assert_eq!(first, [(0, 1, 1), (0, 2, 2), (0, 3, 3), (0, 4, 4)]);
@@ -256,19 +263,20 @@ mod tests {
     #[test]
     fn stretch_and_anchor() {
         // The index on fret 1, the middle on 3, ring 4, pinky 5: nothing on fret 2.
-        let stretch = shape_steps(&SHAPES[1], [1, 2, 3, 4], &guitar(), 1);
+        let stretch = shape_steps(&SHAPES[1], [1, 2, 3, 4], &guitar());
         let frets: Vec<u8> = stretch[..4].iter().map(|s| s.position.fret).collect();
         assert_eq!(frets, [1, 3, 4, 5]);
         // The index stays on a string, the others on the next one.
-        let anchor = shape_steps(&SHAPES[4], [1, 2, 3, 4], &guitar(), 1);
+        let anchor = shape_steps(&SHAPES[4], [1, 2, 3, 4], &guitar());
         assert_eq!(anchor[0].position, Position { string: 0, fret: 1 });
         assert!(anchor[1..4].iter().all(|s| s.position.string == 1));
-        // Five anchors up on six strings, five down.
-        assert_eq!(anchor.len(), 5 * 4 * 2);
+        // Five anchors on six strings, a trip at each fret from 1 to 14.
+        assert_eq!(anchor.len(), 5 * 4 * 14);
         // Skipping two strings on a 4-string bass: the anchor on the E and the A only.
         let bass = Instrument::new(InstrumentKind::Bass, 4, TuningPreset::Standard, 12);
-        let skip = shape_steps(&SHAPES[5], [1, 2, 3, 4], &bass, 1);
-        assert_eq!(skip.len(), 2 * 4 * 2);
+        let skip = shape_steps(&SHAPES[5], [1, 2, 3, 4], &bass);
+        // From fret 3 to 16.
+        assert_eq!(skip.len(), 2 * 4 * 14);
     }
 
     #[test]
@@ -276,8 +284,8 @@ mod tests {
         let short = guitar();
         for shape in &SHAPES {
             for order in distinct_orders() {
-                for step in shape_steps(shape, order, &short, 6) {
-                    assert!(step.position.fret <= short.frets, "{} fret {}", shape.name, step.position.fret);
+                for step in shape_steps(shape, order, &short) {
+                    assert!(step.position.fret <= LAST_FRET, "{} fret {}", shape.name, step.position.fret);
                 }
             }
         }
@@ -288,8 +296,8 @@ mod tests {
         let gap = gap_shape(2, 12).unwrap();
         assert_eq!(gap.offsets, [0, 2, 4, 6]);
         assert_eq!(gap.start_fret, 5);
-        let steps = shape_steps(&gap, [1, 2, 3, 4], &guitar(), 1);
-        assert!(steps.iter().all(|s| s.position.fret <= 12));
+        let steps = shape_steps(&gap, [1, 2, 3, 4], &guitar());
+        assert!(steps.iter().all(|s| s.position.fret <= LAST_FRET));
         assert_eq!(gap_shape(3, 12).unwrap().start_fret, 2);
         assert!(gap_shape(4, 12).is_none());
         assert!(gap_shape(4, 24).is_some());

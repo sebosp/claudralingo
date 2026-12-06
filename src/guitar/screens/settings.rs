@@ -1,398 +1,512 @@
-//! The settings: the instrument and its strings, the microphone with a tuner to check it, the
-//! hints. Every change is saved at once.
-use bevy::color::Mix;
-use bevy::picking::events::PointerClick;
+//! The settings of the guitar: the instrument and its strings, the microphone with a tuner to
+//! check it, the games. They are the Guitar tab of claudralingo's settings, in its controls and
+//! sizes ([`view`]); every change is saved at once.
+use bevy::feathers::controls::*;
+use bevy::feathers::display::{caption, label, label_dim};
+use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
+use bevy::ui::{Checked, Selected};
+use bevy::ui_widgets::{Activate, ValueChange};
 
-use crate::music::{InstrumentKind, RETUNE_RANGE, TuningPreset, midi_name};
-use crate::settings::Settings;
-use crate::theme::Theme;
-use crate::ui::{Btn, Fonts, Screen, button, button_frame, colors, label, screen_root, scroll_area, small_button, spawn_top_bar};
-use crate::zoom::Zoom;
+use crate::guitar::music::{InstrumentKind, RETUNE_RANGE, TuningPreset, midi_name};
+use crate::guitar::settings::Settings;
 
 pub struct SettingsScreenPlugin;
 
 impl Plugin for SettingsScreenPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(Screen::Settings), spawn)
-            .add_systems(Update, (refresh, refresh_strings, show_zoom).run_if(in_state(Screen::Settings)));
+        app.add_systems(Update, (sync, sync_scale));
     }
 }
 
-/// A text showing a setting.
-#[derive(Component)]
-struct Shows(fn(&Settings) -> String);
-
-/// A choice, highlighted when it is the setting.
-#[derive(Component)]
-struct Chosen(fn(&Settings) -> bool);
-
-/// The row of a string's tuning, hidden when the instrument has fewer strings; 0 is the lowest.
-#[derive(Component)]
-struct StringRow(usize);
-
-/// The name of a string in its row.
-#[derive(Component)]
-struct StringName(usize);
-
-/// The note of a string and its offset from the standard tuning.
-#[derive(Component)]
-struct StringNote(usize);
-
-/// How to zoom and go full screen on this platform.
-const ZOOM_HELP: &str = if cfg!(target_os = "android") {
-    "Or two fingers on the screen, apart or together."
-} else if cfg!(target_arch = "wasm32") {
-    "Or two fingers on a touch screen. The browser zooms the whole page with Ctrl, and F11 is its full screen."
-} else if cfg!(target_os = "macos") {
-    "Or Cmd and the mouse wheel, a pinch of the trackpad, Cmd+= Cmd+- Cmd+0. Cmd+Ctrl+F or F11: full screen, to read it from the instrument."
-} else {
-    "Or Ctrl and the mouse wheel, a pinch of the trackpad, two fingers on a touch screen, Ctrl+= Ctrl+- Ctrl+0. F11: full screen, to read it from the instrument."
-};
-
-/// The zoom in percent.
-#[derive(Component)]
-struct ZoomText;
-
-/// A theme button, highlighted when it is the theme.
-#[derive(Component)]
-struct ThemeChoice(Theme);
-
-/// The most strings of an instrument, the rows spawned.
-const MAX_STRINGS: usize = 8;
-
-type Change = fn(&mut Settings);
-
-fn row<'a>(parent: &'a mut ChildSpawnerCommands, name: &str, fonts: &Fonts) -> EntityCommands<'a> {
-    let mut row = parent.spawn(Node {
-        flex_direction: FlexDirection::Row,
-        flex_wrap: FlexWrap::Wrap,
-        align_items: AlignItems::Center,
-        column_gap: px(8),
-        row_gap: px(6),
-        ..default()
-    });
-    row.with_children(|r| {
-        r.spawn((Node { width: px(230), ..default() }, children![label(name, fonts.text(18.0), colors::text())]));
-    });
-    row
+/// A setting with a value shown between − and +.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Value {
+    #[default]
+    Strings,
+    Frets,
+    Gate,
+    HintDelay,
+    DrillLength,
 }
 
-fn apply(settings: &mut Settings, change: Change) {
+impl Value {
+    fn shown(self, s: &Settings) -> String {
+        match self {
+            Value::Strings => s.strings.to_string(),
+            Value::Frets => s.frets.to_string(),
+            Value::Gate => format!("{} / 10", s.mic_gate),
+            Value::HintDelay => format!("{:.0} s", s.hint_delay),
+            Value::DrillLength => format!("{} up & down", s.drill_shifts),
+        }
+    }
+
+    fn step(self, s: &mut Settings, up: bool) {
+        match (self, up) {
+            // Another number of strings starts in standard tuning.
+            (Value::Strings, false) => {
+                s.strings = s.strings.saturating_sub(1).max(*s.instrument.string_counts().start());
+                s.tuning.clear();
+            }
+            (Value::Strings, true) => {
+                s.strings = (s.strings + 1).min(*s.instrument.string_counts().end());
+                s.tuning.clear();
+            }
+            (Value::Frets, false) => s.frets = s.frets.saturating_sub(1),
+            (Value::Frets, true) => s.frets += 1,
+            (Value::Gate, false) => s.mic_gate = s.mic_gate.saturating_sub(1),
+            (Value::Gate, true) => s.mic_gate += 1,
+            (Value::HintDelay, false) => s.hint_delay -= 1.0,
+            (Value::HintDelay, true) => s.hint_delay += 1.0,
+            (Value::DrillLength, false) => s.drill_shifts = s.drill_shifts.saturating_sub(1),
+            (Value::DrillLength, true) => s.drill_shifts += 1,
+        }
+    }
+}
+
+/// A setting on or off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Toggle {
+    #[default]
+    LeftHanded,
+    Microphone,
+    Accidentals,
+    Mute,
+}
+
+impl Toggle {
+    fn get(self, s: &Settings) -> bool {
+        match self {
+            Toggle::LeftHanded => s.left_handed,
+            Toggle::Microphone => s.microphone,
+            Toggle::Accidentals => s.accidentals,
+            Toggle::Mute => s.mute,
+        }
+    }
+
+    fn set(self, s: &mut Settings, on: bool) {
+        match self {
+            Toggle::LeftHanded => s.left_handed = on,
+            Toggle::Microphone => s.microphone = on,
+            Toggle::Accidentals => s.accidentals = on,
+            Toggle::Mute => s.mute = on,
+        }
+    }
+}
+
+#[derive(Component, Default, Clone, Copy)]
+struct ValueLabel(Value);
+
+/// − or + of a value.
+#[derive(Component, Default, Clone, Copy)]
+struct StepButton(Value, bool);
+
+#[derive(Component, Default, Clone, Copy)]
+struct ToggleControl(Toggle);
+
+#[derive(Component, Default, Clone)]
+struct InstrumentSelect;
+
+#[derive(Component, Default, Clone)]
+struct TuningSelect;
+
+/// The chip of a string's tuning, hidden past the strings of the instrument; 0 is the lowest.
+#[derive(Component, Default, Clone, Copy)]
+struct StringChip(usize);
+
+/// The note of a string in its chip.
+#[derive(Component, Default, Clone, Copy)]
+struct StringNote(usize);
+
+/// The number of a string, as the guitarists count: 1 the highest.
+#[derive(Component, Clone, Copy, Default)]
+struct StringNumber(usize);
+
+/// − or + on a string.
+#[derive(Component, Default, Clone, Copy)]
+struct Retune(usize, i8);
+
+/// The scale of the scale lessons, as the keyboard layout of the typing: its root, its family
+/// and its mode, three dropdowns on one line. Each scale keeps its own grades.
+#[derive(Component, Default, Clone, Copy, PartialEq, Eq)]
+enum ScaleSelect {
+    #[default]
+    Root,
+    Family,
+    Mode,
+}
+
+/// The most modes of a family: the mode dropdown has as many rows, the extra ones hidden.
+const MAX_MODES: usize = 7;
+
+fn apply(settings: &mut Settings, change: impl FnOnce(&mut Settings)) {
     change(settings);
     settings.sanitize();
     settings.save();
 }
 
-/// A row with - value +.
-fn stepper(parent: &mut ChildSpawnerCommands, name: &str, fonts: &Fonts, shows: fn(&Settings) -> String, down: Change, up: Change) {
-    row(parent, name, fonts).with_children(|r| {
-        r.spawn(small_button("-", fonts)).observe(move |_: On<PointerClick>, mut s: ResMut<Settings>| apply(&mut s, down));
-        r.spawn((
-            Node { min_width: px(110), justify_content: JustifyContent::Center, ..default() },
-            children![(label("", fonts.bold(18.0), colors::accent()), Shows(shows))],
-        ));
-        r.spawn(small_button("+", fonts)).observe(move |_: On<PointerClick>, mut s: ResMut<Settings>| apply(&mut s, up));
-    });
-}
-
-/// A row of choices.
-fn choices(parent: &mut ChildSpawnerCommands, name: &str, fonts: &Fonts, options: &[(&str, Chosen, Change)]) {
-    row(parent, name, fonts).with_children(|r| {
-        for (text, chosen, change) in options {
-            let change = *change;
-            r.spawn((button(*text, fonts, colors::button()), Chosen(chosen.0)))
-                .observe(move |_: On<PointerClick>, mut s: ResMut<Settings>| apply(&mut s, change));
+/// The Guitar tab, in the rows of the other tabs: the name, then the control.
+pub fn view() -> impl Scene {
+    let instruments = list_rows_from_strings(InstrumentKind::ALL.map(InstrumentKind::name), None);
+    let tunings = list_rows_from_strings(TuningPreset::ALL.map(TuningPreset::name), None);
+    use crate::guitar::scales::{ROOT_NAMES, ScaleFamily};
+    let roots = list_rows_from_strings(ROOT_NAMES, None);
+    let families = list_rows_from_strings(ScaleFamily::ALL.map(ScaleFamily::name), None);
+    // Renamed for the family chosen by `sync_scale`.
+    let modes = list_rows_from_strings(ScaleFamily::Major.modes().iter().copied().take(MAX_MODES), None);
+    bsn! {
+        Node {
+            display: Display::Flex,
+            flex_direction: FlexDirection::Column,
+            row_gap: px(12),
         }
-    });
+        Children [
+            Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: px(12) }
+            Children [
+                @label("Instrument") Node { min_width: px(110) }
+                --
+                @FeathersSelect { @options: instruments }
+                Node { min_width: px(150) }
+                InstrumentSelect
+                on(on_instrument_change)
+            ]
+            --
+            @stepper("Strings", Value::Strings)
+            --
+            Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: px(12) }
+            Children [
+                @label("Tuning") Node { min_width: px(110) }
+                --
+                @FeathersSelect { @options: tunings }
+                Node { min_width: px(150) }
+                TuningSelect
+                on(on_tuning_change)
+            ]
+            --
+            // The strings low to high, one per line, each a semitone down or up. The lines sit
+            // close together so that 8 strings do not take the whole screen.
+            Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Start, column_gap: px(12) }
+            Children [
+                @label("Strings") Node { min_width: px(110), flex_shrink: 0.0, margin: UiRect::top(px(6)) }
+                --
+                Node { flex_direction: FlexDirection::Column, row_gap: px(2) }
+                Children [
+                    // As many as the most strings of an instrument, 8.
+                    @string_chip(0) -- @string_chip(1) -- @string_chip(2) -- @string_chip(3)
+                    -- @string_chip(4) -- @string_chip(5) -- @string_chip(6) -- @string_chip(7)
+                ]
+            ]
+            --
+            @stepper("Frets", Value::Frets)
+            --
+            @toggle(Toggle::LeftHanded, "Left-handed")
+            --
+            @toggle(Toggle::Microphone, "Microphone")
+            --
+            @stepper("Noise gate", Value::Gate)
+
+            --
+            @stepper("Hint after", Value::HintDelay)
+            --
+            @toggle(Toggle::Accidentals, "Sharps and flats in the note games")
+            --
+            @toggle(Toggle::Mute, "Mute the notes of Learn notes")
+            --
+            Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: px(12) }
+            Children [
+                @label("Scale") Node { min_width: px(110) }
+                --
+                @FeathersSelect { @options: roots }
+                Node { min_width: px(70) }
+                ScaleSelect::Root
+                on(on_scale_change)
+                --
+                @FeathersSelect { @options: families }
+                Node { min_width: px(150) }
+                ScaleSelect::Family
+                on(on_scale_change)
+                --
+                @FeathersSelect { @options: modes }
+                Node { min_width: px(200) }
+                ScaleSelect::Mode
+                on(on_scale_change)
+            ]
+            --
+            Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: px(12) }
+            Children [
+                @FeathersButton { @caption: bsn! { @caption("Reset to the defaults") } }
+                on(reset)
+            ]
+        ]
+    }
 }
 
-fn toggle(parent: &mut ChildSpawnerCommands, name: &str, fonts: &Fonts, is_on: fn(&Settings) -> bool, flip: Change) {
-    row(parent, name, fonts).with_children(|r| {
-        r.spawn((button_frame(colors::button()), Chosen(is_on)))
-            .observe(move |_: On<PointerClick>, mut s: ResMut<Settings>| apply(&mut s, flip))
-            .with_children(|b| {
-                b.spawn((label("", fonts.text(18.0), colors::text()), Shows(|_| String::new())));
-            });
-    });
+/// A row: the name, − the value +.
+fn stepper(name: &'static str, value: Value) -> impl Scene {
+    bsn! {
+        Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: px(8) }
+        Children [
+            @label(name) Node { min_width: px(110), margin: UiRect::right(px(4)) }
+            --
+            @FeathersButton { @caption: bsn! { @caption("−") } }
+            StepButton({value}, false)
+            on(step)
+            --
+            @label("") ValueLabel({value})
+            Node { min_width: px(96) }
+            TextLayout { justify: Justify::Center }
+            --
+            @FeathersButton { @caption: bsn! { @caption("+") } }
+            StepButton({value}, true)
+            on(step)
+        ]
+    }
 }
 
-fn spawn(mut commands: Commands, fonts: Res<Fonts>) {
-    let fonts = &*fonts;
-    commands.spawn(screen_root(Screen::Settings)).with_children(|root| {
-        spawn_top_bar(root, "Settings", Screen::Settings, fonts);
-        root.spawn(scroll_area()).observe(crate::ui::scroll_on_wheel).observe(crate::ui::scroll_on_drag).with_children(|list| {
-            list.spawn(label("Instrument", fonts.display(crate::ui::size::TITLE), colors::accent()));
-            choices(
-                list,
-                "Instrument",
-                fonts,
-                &[
-                    ("Guitar", Chosen(|s| s.instrument == InstrumentKind::Guitar), |s| switch_instrument(s, InstrumentKind::Guitar)),
-                    ("Bass", Chosen(|s| s.instrument == InstrumentKind::Bass), |s| switch_instrument(s, InstrumentKind::Bass)),
-                ],
-            );
-            stepper(
-                list,
-                "Strings",
-                fonts,
-                |s| s.strings.to_string(),
-                // Another number of strings starts in standard tuning.
-                |s| {
-                    s.strings = s.strings.saturating_sub(1).max(*s.instrument.string_counts().start());
-                    s.tuning.clear();
-                },
-                |s| {
-                    s.strings = (s.strings + 1).min(*s.instrument.string_counts().end());
-                    s.tuning.clear();
-                },
-            );
-            choices(
-                list,
-                "Tuning",
-                fonts,
-                &[
-                    ("Standard", Chosen(|s| TuningPreset::matching(&s.tuning) == Some(TuningPreset::Standard)), |s| {
-                        s.tuning = TuningPreset::Standard.offsets(s.strings)
-                    }),
-                    ("Drop", Chosen(|s| TuningPreset::matching(&s.tuning) == Some(TuningPreset::Drop)), |s| {
-                        s.tuning = TuningPreset::Drop.offsets(s.strings)
-                    }),
-                    ("Half step down", Chosen(|s| TuningPreset::matching(&s.tuning) == Some(TuningPreset::HalfStepDown)), |s| {
-                        s.tuning = TuningPreset::HalfStepDown.offsets(s.strings)
-                    }),
-                ],
-            );
-            // One row per string, the highest on top as on the fretboard.
-            for string in (0..MAX_STRINGS).rev() {
-                string_row(list, string, fonts);
+fn toggle(toggle: Toggle, text: &'static str) -> impl Scene {
+    bsn! {
+        @FeathersCheckbox { @caption: bsn! { @caption(text) } }
+        ToggleControl({toggle})
+        on(on_toggle)
+    }
+}
+
+/// − note +, for one string.
+fn string_chip(string: usize) -> impl Scene {
+    bsn! {
+        Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: px(4) }
+        StringChip({string})
+        Children [
+            @label_dim("") StringNumber({string})
+            Node { min_width: px(22) }
+            TextLayout { justify: Justify::End }
+            --
+            @FeathersButton { @caption: bsn! { @caption("−") } }
+            Retune({string}, -1)
+            on(retune)
+            --
+            @label("") StringNote({string})
+            Node { min_width: px(40) }
+            TextLayout { justify: Justify::Center }
+            --
+            @FeathersButton { @caption: bsn! { @caption("+") } }
+            Retune({string}, 1)
+            on(retune)
+        ]
+    }
+}
+
+fn step(activate: On<Activate>, buttons: Query<&StepButton>, mut settings: ResMut<Settings>, mut focus: ResMut<InputFocus>) {
+    if let Ok(StepButton(value, up)) = buttons.get(activate.entity) {
+        apply(&mut settings, |s| value.step(s, *up));
+    }
+    focus.clear();
+}
+
+fn retune(activate: On<Activate>, buttons: Query<&Retune>, mut settings: ResMut<Settings>, mut focus: ResMut<InputFocus>) {
+    if let Ok(Retune(string, delta)) = buttons.get(activate.entity) {
+        apply(&mut settings, |s| {
+            if let Some(offset) = s.tuning.get_mut(*string) {
+                *offset = (*offset + delta).clamp(*RETUNE_RANGE.start(), *RETUNE_RANGE.end());
             }
-            row(list, "Strings, low to high", fonts).with_children(|r| {
-                r.spawn((
-                    label("", fonts.bold(18.0), colors::accent()),
-                    Shows(|s| {
-                        let i = s.instrument();
-                        (0..i.strings()).map(|n| midi_name(i.open[n])).collect::<Vec<_>>().join("  ")
-                    }),
-                ));
-            });
-            stepper(list, "Frets", fonts, |s| s.frets.to_string(), |s| s.frets = s.frets.saturating_sub(1), |s| s.frets += 1);
-            toggle(list, "Left-handed", fonts, |s| s.left_handed, |s| s.left_handed = !s.left_handed);
+        });
+    }
+    focus.clear();
+}
 
-            list.spawn(label("Look", fonts.display(crate::ui::size::TITLE), colors::accent()));
-            row(list, "Theme", fonts).with_children(|r| {
-                for theme in Theme::ALL {
-                    r.spawn((button(theme.name(), fonts, colors::button()), ThemeChoice(theme))).observe(
-                        move |_: On<PointerClick>, mut s: ResMut<Settings>| {
-                            s.theme = theme;
-                            s.save();
-                        },
-                    );
+fn on_toggle(change: On<ValueChange<bool>>, toggles: Query<&ToggleControl>, mut settings: ResMut<Settings>, mut focus: ResMut<InputFocus>, mut commands: Commands) {
+    if let Ok(ToggleControl(toggle)) = toggles.get(change.source) {
+        if change.value {
+            commands.entity(change.source).insert(Checked);
+        } else {
+            commands.entity(change.source).remove::<Checked>();
+        }
+        apply(&mut settings, |s| toggle.set(s, change.value));
+    }
+    focus.clear();
+}
+
+fn on_instrument_change(change: On<ValueChange<Entity>>, options: Query<&OptionIndex>, mut settings: ResMut<Settings>, mut focus: ResMut<InputFocus>) {
+    if let Ok(option) = options.get(change.value)
+        && let Some(kind) = InstrumentKind::ALL.get(option.0).copied()
+        && settings.instrument != kind
+    {
+        // Another instrument: its default strings, in standard tuning.
+        apply(&mut settings, |s| {
+            s.instrument = kind;
+            s.strings = kind.default_strings();
+            s.tuning.clear();
+        });
+    }
+    focus.clear();
+}
+
+fn on_tuning_change(change: On<ValueChange<Entity>>, options: Query<&OptionIndex>, mut settings: ResMut<Settings>, mut focus: ResMut<InputFocus>) {
+    if let Ok(option) = options.get(change.value)
+        && let Some(preset) = TuningPreset::ALL.get(option.0).copied()
+    {
+        apply(&mut settings, |s| s.tuning = preset.offsets(s.strings));
+    }
+    focus.clear();
+}
+
+fn reset(_: On<Activate>, mut settings: ResMut<Settings>, mut focus: ResMut<InputFocus>) {
+    apply(&mut settings, |s| *s = Settings::for_instrument(s.instrument));
+    focus.clear();
+}
+
+fn on_scale_change(change: On<ValueChange<Entity>>, selects: Query<&ScaleSelect>, options: Query<&OptionIndex>, mut settings: ResMut<Settings>, mut focus: ResMut<InputFocus>) {
+    use crate::guitar::scales::ScaleFamily;
+    if let (Ok(select), Ok(option)) = (selects.get(change.source), options.get(change.value)) {
+        let i = option.0;
+        apply(&mut settings, |s| match select {
+            ScaleSelect::Root => s.scale.root = (i % 12) as u8,
+            ScaleSelect::Family => {
+                if let Some(family) = ScaleFamily::ALL.get(i).copied()
+                    && family != s.scale.family
+                {
+                    s.scale.family = family;
+                    s.scale.mode = 0;
                 }
-            });
-
-            row(list, "Zoom", fonts).with_children(|r| {
-                r.spawn(small_button("-", fonts)).observe(|_: On<PointerClick>, mut zoom: MessageWriter<Zoom>| {
-                    zoom.write(Zoom::OUT);
-                });
-                r.spawn((
-                    Node { min_width: px(70), justify_content: JustifyContent::Center, ..default() },
-                    children![(label("", fonts.bold(18.0), colors::accent()), ZoomText)],
-                ));
-                r.spawn(small_button("+", fonts)).observe(|_: On<PointerClick>, mut zoom: MessageWriter<Zoom>| {
-                    zoom.write(Zoom::IN);
-                });
-                r.spawn(button("Fit the window", fonts, colors::button())).observe(|_: On<PointerClick>, mut zoom: MessageWriter<Zoom>| {
-                    zoom.write(Zoom::Reset);
-                });
-            });
-            list.spawn(label(ZOOM_HELP, fonts.text(15.0), colors::dim()));
-
-            list.spawn(label("Microphone", fonts.display(crate::ui::size::TITLE), colors::accent()));
-            toggle(list, "Listen to the instrument", fonts, |s| s.microphone, |s| s.microphone = !s.microphone);
-            stepper(
-                list,
-                "Noise gate",
-                fonts,
-                |s| format!("{} / 10", s.mic_gate),
-                |s| s.mic_gate = s.mic_gate.saturating_sub(1),
-                |s| s.mic_gate += 1,
-            );
-            row(list, "Tuner, to the strings", fonts)
-                .with_children(|r| crate::tuner::spawn_tuner(r, fonts, crate::tuner::Against::Strings));
-
-            list.spawn(label("Games", fonts.display(crate::ui::size::TITLE), colors::accent()));
-            stepper(list, "Hint after", fonts, |s| format!("{:.0} s", s.hint_delay), |s| s.hint_delay -= 1.0, |s| s.hint_delay += 1.0);
-            stepper(
-                list,
-                "Drill length",
-                fonts,
-                |s| format!("{} up & down", s.drill_shifts),
-                |s| s.drill_shifts = s.drill_shifts.saturating_sub(1),
-                |s| s.drill_shifts += 1,
-            );
-            toggle(list, "Note names in the drills", fonts, |s| s.show_note_names, |s| s.show_note_names = !s.show_note_names);
-            toggle(list, "Sharps and flats in the note games", fonts, |s| s.accidentals, |s| s.accidentals = !s.accidentals);
-            stepper(
-                list,
-                "Daily goal",
-                fonts,
-                |s| format!("{} min", s.daily_goal_minutes),
-                |s| s.daily_goal_minutes = s.daily_goal_minutes.saturating_sub(5).max(5),
-                |s| s.daily_goal_minutes += 5,
-            );
-            stepper(
-                list,
-                "Right answers to clear a note",
-                fonts,
-                |s| s.clear_streak.to_string(),
-                |s| s.clear_streak = s.clear_streak.saturating_sub(1),
-                |s| s.clear_streak += 1,
-            );
-
-            list.spawn(Node { height: px(8), ..default() });
-            list.spawn(button("Reset to the defaults", fonts, colors::button()))
-                .insert(Node {
-                    align_self: AlignSelf::Start,
-                    padding: UiRect::axes(px(16), px(9)),
-                    border_radius: BorderRadius::all(px(8)),
-                    ..default()
-                })
-                .observe(move |_: On<PointerClick>, mut s: ResMut<Settings>| {
-                    apply(&mut s, |s| *s = Settings::for_instrument(s.instrument))
-                });
-            list.spawn(label(
-                "Saved on this device. The progress is kept per instrument and number of strings.",
-                fonts.text(15.0),
-                colors::dim(),
-            ));
+            }
+            ScaleSelect::Mode => s.scale.mode = (i.min(s.scale.family.modes().len() - 1)) as u8,
         });
-    });
-}
-
-/// Another instrument: its default strings, in standard tuning.
-fn switch_instrument(s: &mut Settings, kind: InstrumentKind) {
-    if s.instrument != kind {
-        s.instrument = kind;
-        s.strings = kind.default_strings();
-        s.tuning.clear();
     }
+    focus.clear();
 }
 
-/// A string a semitone up or down.
-fn retune(s: &mut Settings, string: usize, delta: i8) {
-    if let Some(offset) = s.tuning.get_mut(string) {
-        *offset = (*offset + delta).clamp(*RETUNE_RANGE.start(), *RETUNE_RANGE.end());
-    }
-}
-
-/// - note +, for one string.
-fn string_row(parent: &mut ChildSpawnerCommands, string: usize, fonts: &Fonts) {
-    parent
-        .spawn((
-            Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: px(8), ..default() },
-            StringRow(string),
-        ))
-        .with_children(|r| {
-            r.spawn((Node { width: px(230), ..default() }, children![(label("", fonts.text(18.0), colors::text()), StringName(string))]));
-            r.spawn(small_button("-", fonts)).observe(move |_: On<PointerClick>, mut s: ResMut<Settings>| apply_retune(&mut s, string, -1));
-            r.spawn((
-                Node { min_width: px(110), justify_content: JustifyContent::Center, ..default() },
-                children![(label("", fonts.bold(18.0), colors::accent()), StringNote(string))],
-            ));
-            r.spawn(small_button("+", fonts)).observe(move |_: On<PointerClick>, mut s: ResMut<Settings>| apply_retune(&mut s, string, 1));
-        });
-}
-
-fn apply_retune(settings: &mut Settings, string: usize, delta: i8) {
-    retune(settings, string, delta);
-    settings.sanitize();
-    settings.save();
-}
-
-/// The string rows: hidden past the strings of the instrument, the names and the notes.
-fn refresh_strings(
+/// The three dropdowns of the scale follow the settings: the rows chosen, the names of the modes
+/// of the family, the rows past its modes hidden. A row chosen again (another family, the same
+/// mode number) is chosen anew so the dropdown shows its new name.
+#[allow(clippy::type_complexity)]
+fn sync_scale(
     settings: Res<Settings>,
-    mut rows: Query<(&StringRow, &mut Node)>,
-    mut names: Query<(&StringName, &mut Text), Without<StringNote>>,
-    mut notes: Query<(&StringNote, &mut Text, &mut TextColor), Without<StringName>>,
-    added: Query<(), Added<StringRow>>,
+    added: Query<(), Added<ScaleSelect>>,
+    selects: Query<(Entity, &ScaleSelect)>,
+    children: Query<&Children>,
+    rows: Query<(&OptionIndex, Has<Selected>)>,
+    mut row_nodes: Query<&mut Node, With<OptionIndex>>,
+    mut texts: Query<&mut Text>,
+    mut last_family: Local<Option<crate::guitar::scales::ScaleFamily>>,
+    mut commands: Commands,
 ) {
     if !settings.is_changed() && added.is_empty() {
         return;
     }
-    let instrument = settings.instrument();
-    let strings = instrument.strings();
-    for (row, mut node) in &mut rows {
-        let display = if row.0 < strings { Display::Flex } else { Display::None };
-        if node.display != display {
-            node.display = display;
-        }
-    }
-    for (name, mut text) in &mut names {
-        if name.0 >= strings {
-            continue;
-        }
-        // String 1 is the highest, as the guitarists count.
-        let number = strings - name.0;
-        let place = match name.0 {
-            0 => " (lowest)",
-            n if n == strings - 1 => " (highest)",
-            _ => "",
+    let scale = settings.scale;
+    let modes = scale.family.modes();
+    let family_changed = last_family.is_some_and(|f| f != scale.family) || !added.is_empty();
+    *last_family = Some(scale.family);
+    for (select, kind) in &selects {
+        let chosen = match kind {
+            ScaleSelect::Root => scale.root as usize % 12,
+            ScaleSelect::Family => crate::guitar::scales::ScaleFamily::ALL.iter().position(|f| *f == scale.family).unwrap_or(0),
+            ScaleSelect::Mode => scale.mode as usize % modes.len(),
         };
-        text.0 = format!("String {number}{place}");
-    }
-    for (note, mut text, mut color) in &mut notes {
-        let Some(&open) = instrument.open.get(note.0) else {
-            continue;
-        };
-        let offset = settings.tuning.get(note.0).copied().unwrap_or(0);
-        text.0 = if offset == 0 { midi_name(open) } else { format!("{}  ({offset:+})", midi_name(open)) };
-        color.0 = if offset == 0 { colors::accent() } else { colors::reveal() };
+        for row in children.iter_descendants(select) {
+            let Ok((option, selected)) = rows.get(row) else { continue };
+            let index = option.0;
+            if *kind == ScaleSelect::Mode {
+                if let Ok(mut node) = row_nodes.get_mut(row) {
+                    let display = if index < modes.len() { Display::Flex } else { Display::None };
+                    if node.display != display {
+                        node.display = display;
+                    }
+                }
+                if let Some(name) = modes.get(index) {
+                    for d in children.iter_descendants(row) {
+                        if let Ok(mut text) = texts.get_mut(d)
+                            && text.0 != *name
+                        {
+                            text.0 = name.to_string();
+                        }
+                    }
+                }
+            }
+            let wanted = index == chosen;
+            if wanted && (!selected || (family_changed && *kind == ScaleSelect::Mode)) {
+                commands.entity(row).remove::<Selected>().insert(Selected);
+            } else if !wanted && selected {
+                commands.entity(row).remove::<Selected>();
+            }
+        }
     }
 }
 
-fn refresh(
+/// The controls follow the settings: the values, the checks, the selects, the strings.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn sync(
     settings: Res<Settings>,
-    mut texts: Query<(&mut Text, &Shows, Option<&ChildOf>)>,
-    mut choices: Query<(Entity, &Chosen, &mut Btn, &mut BackgroundColor), Without<ThemeChoice>>,
-    mut themes: Query<(&ThemeChoice, &mut Btn, &mut BackgroundColor), Without<Chosen>>,
-    added: Query<(), Added<Shows>>,
+    added: Query<(), Added<ValueLabel>>,
+    mut values: Query<(&ValueLabel, &mut Text), (Without<StringNote>, Without<StringNumber>)>,
+    toggles: Query<(Entity, &ToggleControl, Has<Checked>)>,
+    selects: Query<(Entity, Has<InstrumentSelect>), Or<(With<InstrumentSelect>, With<TuningSelect>)>>,
+    children: Query<&Children>,
+    rows: Query<(&OptionIndex, Has<Selected>)>,
+    mut chips: Query<(&StringChip, &mut Node)>,
+    mut notes: Query<(&StringNote, &mut Text), (Without<ValueLabel>, Without<StringNumber>)>,
+    mut numbers: Query<(&StringNumber, &mut Text), (Without<ValueLabel>, Without<StringNote>)>,
+    mut commands: Commands,
 ) {
     if !settings.is_changed() && added.is_empty() {
         return;
     }
-    let mut toggled = Vec::new();
-    for (theme, mut btn, mut bg) in &mut themes {
-        btn.color = if theme.0 == settings.theme { colors::selected() } else { colors::button() };
-        btn.hover = btn.color.mix(&Color::WHITE, 0.12);
-        bg.0 = btn.color;
-    }
-    for (entity, chosen, mut btn, mut bg) in &mut choices {
-        let on = (chosen.0)(&settings);
-        btn.color = if on { colors::selected() } else { colors::button() };
-        btn.hover = btn.color.mix(&Color::WHITE, 0.12);
-        bg.0 = btn.color;
-        toggled.push((entity, on));
-    }
-    for (mut text, shows, parent) in &mut texts {
-        // The text of a toggle says On or Off.
-        let toggle = parent.and_then(|p| toggled.iter().find(|(e, _)| *e == p.parent()));
-        let shown = match toggle {
-            Some((_, on)) => if *on { "On" } else { "Off" }.to_string(),
-            None => (shows.0)(&settings),
-        };
+    for (ValueLabel(value), mut text) in &mut values {
+        let shown = value.shown(&settings);
         if text.0 != shown {
             text.0 = shown;
         }
     }
-}
-
-fn show_zoom(scale: Res<UiScale>, mut texts: Query<&mut Text, With<ZoomText>>) {
-    let shown = crate::zoom::percent(scale.0);
-    for mut text in &mut texts {
+    for (entity, ToggleControl(toggle), checked) in &toggles {
+        match (toggle.get(&settings), checked) {
+            (true, false) => {
+                commands.entity(entity).insert(Checked);
+            }
+            (false, true) => {
+                commands.entity(entity).remove::<Checked>();
+            }
+            _ => {}
+        }
+    }
+    for (select, is_instrument) in &selects {
+        let index = if is_instrument {
+            InstrumentKind::ALL.iter().position(|k| *k == settings.instrument)
+        } else {
+            TuningPreset::matching(&settings.tuning).and_then(|p| TuningPreset::ALL.iter().position(|t| *t == p))
+        };
+        for row in children.iter_descendants(select) {
+            if let Ok((option, selected)) = rows.get(row) {
+                let wanted = Some(option.0) == index;
+                if wanted && !selected {
+                    commands.entity(row).insert(Selected);
+                } else if !wanted && selected {
+                    commands.entity(row).remove::<Selected>();
+                }
+            }
+        }
+    }
+    let instrument = settings.instrument();
+    let strings = instrument.strings();
+    for (StringChip(string), mut node) in &mut chips {
+        let display = if *string < strings { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    for (StringNumber(string), mut text) in &mut numbers {
+        let shown = strings.saturating_sub(*string).to_string();
         if text.0 != shown {
-            text.0 = shown.clone();
+            text.0 = shown;
+        }
+    }
+    for (StringNote(string), mut text) in &mut notes {
+        let Some(&open) = instrument.open.get(*string) else {
+            continue;
+        };
+        let offset = settings.tuning.get(*string).copied().unwrap_or(0);
+        let shown = if offset == 0 { midi_name(open) } else { format!("{} {offset:+}", midi_name(open)) };
+        if text.0 != shown {
+            text.0 = shown;
         }
     }
 }

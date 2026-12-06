@@ -1,15 +1,14 @@
 //! The songs page: drop a Guitar Pro file or open one, then each song with its tracks and its
 //! sections, each section a level with its stars and its speed, from 60% of the tempo of the
 //! score up to the target.
-use bevy::picking::events::PointerClick;
 use bevy::prelude::*;
 
-use crate::library::{HAS_DIALOG, Library, OpenDialog, section_key};
-use crate::progress::{InstrumentProgress, Progress};
-use crate::screens::drills::SelectedLevel;
-use crate::settings::Settings;
-use crate::tempo::{Tier, tempo_of};
-use crate::ui::{
+use crate::guitar::library::{HAS_DIALOG, Library, OpenDialog, section_key};
+use crate::guitar::progress::{InstrumentProgress, Progress};
+use crate::guitar::screens::drills::SelectedLevel;
+use crate::guitar::settings::Settings;
+use crate::guitar::tempo::{Tier, tempo_of};
+use crate::guitar::ui::{
     Fonts, Icons, ReturnTo, Screen, button, button_frame, colors, label, screen_root, scroll_area, size, spawn_stars, spawn_top_bar,
 };
 
@@ -36,7 +35,7 @@ fn spawn(
     let record = progress.get(&settings.instrument().key()).cloned().unwrap_or_default();
     commands.spawn(screen_root(Screen::Songs)).with_children(|root| {
         spawn_top_bar(root, "Songs", Screen::Songs, fonts);
-        root.spawn(scroll_area()).observe(crate::ui::scroll_on_wheel).observe(crate::ui::scroll_on_drag).with_children(|list| {
+        root.spawn(scroll_area()).observe(crate::guitar::ui::scroll_on_wheel).observe(crate::guitar::ui::scroll_on_drag).with_children(|list| {
             spawn_import(list, &library, fonts);
             for song in &library.songs {
                 spawn_song(list, song, &record, fonts, icons);
@@ -73,7 +72,7 @@ fn spawn_import(list: &mut ChildSpawnerCommands, library: &Library, fonts: &Font
         zone.spawn(label(how, fonts.text(size::LEAD), colors::text()));
         if HAS_DIALOG {
             zone.spawn(button("Open a file", fonts, colors::selected()))
-                .observe(|_: On<PointerClick>, mut open: ResMut<OpenDialog>| open.0 = true);
+                .observe(|_: On<crate::nav::Chosen>, mut open: ResMut<OpenDialog>| open.0 = true);
         }
     });
     if !library.notice.is_empty() {
@@ -84,7 +83,7 @@ fn spawn_import(list: &mut ChildSpawnerCommands, library: &Library, fonts: &Font
 fn folder_text() -> String {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        crate::storage::songs_folder().map(|p| p.display().to_string()).unwrap_or_else(|| "the songs folder".to_string())
+        crate::guitar::storage::songs_folder().map(|p| p.display().to_string()).unwrap_or_else(|| "the songs folder".to_string())
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -94,7 +93,7 @@ fn folder_text() -> String {
 
 fn spawn_song(
     list: &mut ChildSpawnerCommands,
-    song: &crate::library::LibrarySong,
+    song: &crate::guitar::library::LibrarySong,
     record: &InstrumentProgress,
     fonts: &Fonts,
     icons: &Icons,
@@ -117,7 +116,7 @@ fn spawn_song(
         }
         let remove = id.clone();
         row.spawn(button("Remove", fonts, colors::button())).observe(
-            move |_: On<PointerClick>, mut library: ResMut<Library>, mut next: ResMut<NextState<Screen>>| {
+            move |_: On<crate::nav::Chosen>, mut library: ResMut<Library>, mut next: ResMut<NextState<Screen>>| {
                 library.remove(&remove);
                 library.notice.clear();
                 next.set(Screen::Songs);
@@ -129,12 +128,12 @@ fn spawn_song(
             .with_children(|row| {
                 for (i, t) in data.tracks.iter().enumerate() {
                     let strings: Vec<String> =
-                        (0..t.open.len()).rev().map(|s| crate::music::Spelled::from_midi(t.open[s], false).name()).collect();
+                        (0..t.open.len()).rev().map(|s| crate::guitar::music::Spelled::from_midi(t.open[s], false).name()).collect();
                     let name = if t.name.is_empty() { format!("Track {}", i + 1) } else { t.name.clone() };
                     let color = if i == track { colors::selected() } else { colors::button() };
                     let id = id.clone();
                     row.spawn(button(format!("{name} ({})", strings.join(" ")), fonts, color)).observe(
-                        move |_: On<PointerClick>, mut library: ResMut<Library>, mut next: ResMut<NextState<Screen>>| {
+                        move |_: On<crate::nav::Chosen>, mut library: ResMut<Library>, mut next: ResMut<NextState<Screen>>| {
                             library.set_track(&id, i);
                             next.set(Screen::Songs);
                         },
@@ -190,13 +189,13 @@ fn spawn_song(
                                 Pickable::IGNORE,
                             ))
                             .with_children(|line| {
-                                crate::screens::drills::spawn_tier_pips(line, tier);
+                                crate::guitar::screens::drills::spawn_tier_pips(line, tier);
                                 line.spawn(label(tier.name(), fonts.bold(12.0), colors::text()));
                             });
                         }
                     })
                     .observe(
-                        move |_: On<PointerClick>,
+                        move |_: On<crate::nav::Chosen>,
                               mut selected: ResMut<SelectedLevel>,
                               mut back: ResMut<ReturnTo>,
                               mut next: ResMut<NextState<Screen>>| {

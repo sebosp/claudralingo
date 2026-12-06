@@ -2,18 +2,17 @@
 //! note (all of them on the staff, all their places on the fretboard), then one octave (a note on
 //! the staff, all its places). The letters of the lines and the spaces stay next to the staff. A
 //! pause shows one of the places left, then another.
-use bevy::picking::events::PointerClick;
 use bevy::prelude::*;
 
-use crate::fretboard::{FretTapped, Mark, MarksLayer, set_marks, spawn_fretboard};
-use crate::learn::pick_find;
-use crate::music::{Accidental, Clef, Instrument, Position, Spelled, learning_order, staff_hint};
-use crate::progress::{NoteStats, Progress};
-use crate::screens::Expected;
-use crate::screens::learn::spawn_note_header;
-use crate::settings::Settings;
-use crate::staff::{Letters, StaffDrawing, StaffView, draw_staff};
-use crate::ui::{Btn, Fonts, Screen, button, colors, label, screen_root, size, spawn_top_bar};
+use crate::guitar::fretboard::{FretTapped, Mark, MarksLayer, set_marks, spawn_fretboard};
+use crate::guitar::learn::pick_find;
+use crate::guitar::music::{Accidental, Clef, Instrument, Position, Spelled, learning_order, staff_hint};
+use crate::guitar::progress::{NoteStats, Progress};
+use crate::guitar::screens::Expected;
+use crate::guitar::screens::learn::spawn_note_header;
+use crate::guitar::settings::Settings;
+use crate::guitar::staff::{Letters, StaffDrawing, StaffView, draw_staff};
+use crate::guitar::ui::{Btn, Fonts, Screen, button, colors, label, screen_root, size, spawn_top_bar};
 
 /// The notes asked in one octave before any is learned.
 const MIN_POOL: usize = 5;
@@ -212,7 +211,7 @@ fn spawn_levels(body: &mut ChildSpawnerCommands, level: FindLevel, one_octave_op
         ..default()
     })
     .with_children(|row| {
-        row.spawn(button("1. The shapes", fonts, colors::button())).observe(|_: On<PointerClick>, mut next: ResMut<NextState<Screen>>| {
+        row.spawn(button("1. The shapes", fonts, colors::button())).observe(|_: On<crate::nav::Chosen>, mut next: ResMut<NextState<Screen>>| {
             next.set(Screen::FindTutorial);
         });
         for (name, this) in [("2. Every octave", FindLevel::EveryOctave), ("3. One octave", FindLevel::OneOctave)] {
@@ -226,7 +225,7 @@ fn spawn_levels(body: &mut ChildSpawnerCommands, level: FindLevel, one_octave_op
             };
             let mut b = row.spawn(button(name, fonts, color));
             b.insert(Btn { color, hover: if open { colors::button_hover() } else { color } });
-            b.observe(move |_: On<PointerClick>, mut level: ResMut<FindLevel>, mut next: ResMut<NextState<Screen>>| {
+            b.observe(move |_: On<crate::nav::Chosen>, mut level: ResMut<FindLevel>, mut next: ResMut<NextState<Screen>>| {
                 if open {
                     *level = this;
                     // The same state: the screen is built again on this level.

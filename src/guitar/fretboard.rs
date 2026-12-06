@@ -7,8 +7,8 @@
 use bevy::picking::events::PointerClick;
 use bevy::prelude::*;
 
-use crate::music::{Instrument, Position};
-use crate::ui::{Fonts, colors, label};
+use crate::guitar::music::{Instrument, Position};
+use crate::guitar::ui::{Fonts, colors, label};
 
 /// The width of the open strings column, left of the nut, in percent.
 const OPEN_COLUMN: f32 = 6.0;
@@ -283,7 +283,7 @@ pub fn set_marks(commands: &mut Commands, layer: (Entity, &MarksLayer), marks: &
             UiTransform::default(),
             Pickable::IGNORE,
             ChildOf(entity),
-            children![label(mark.text.clone(), fonts.bold(if mark.big { 17.0 } else { 14.0 }), crate::theme::text_on(mark.fill))],
+            children![label(mark.text.clone(), fonts.bold(if mark.big { 17.0 } else { 14.0 }), crate::guitar::theme::text_on(mark.fill))],
         ));
         if mark.pulse {
             spawned.insert(Pulse);

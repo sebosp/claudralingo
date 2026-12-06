@@ -26,7 +26,7 @@ pub struct Metronome {
 
 impl Default for Metronome {
     fn default() -> Self {
-        Metronome { on: false, running: true, bpm: crate::tempo::START_BPM, sound: true, start: 0.0, generation: 0 }
+        Metronome { on: false, running: true, bpm: crate::guitar::tempo::START_BPM, sound: true, start: 0.0, generation: 0 }
     }
 }
 
@@ -38,6 +38,14 @@ impl Metronome {
     /// Starts again from the first beat of a bar, now.
     pub fn restart(&mut self, now: f64) {
         self.start = now;
+        self.running = true;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Goes on after a pause of `paused_for` seconds, on the beat it had: the beats keep their
+    /// place against the notes played before the pause.
+    pub fn resume(&mut self, paused_for: f64) {
+        self.start += paused_for;
         self.running = true;
         self.generation = self.generation.wrapping_add(1);
     }
@@ -87,34 +95,73 @@ fn drive(metronome: Res<Metronome>, mut speaker: ResMut<Speaker>, time: Res<Time
     }
 }
 
-/// A plucked string, Karplus-Strong: a burst of noise in a delay line of the period of the
-/// note, averaged on each turn, fading in about a second.
-pub fn pluck(rate: f32, midi: i32) -> Vec<f32> {
-    let hz = crate::music::midi_to_hz(midi as f32);
-    let period = (rate / hz).round().max(2.0) as usize;
+/// A piano note, neutral (2026-11-28, the plucked string of Karplus-Strong sounded harsh): the
+/// partials of a struck string, a little stretched as a piano's are, the high ones softer and
+/// shorter, a soft hammer at the start, fading over about 1.6 s. The oscillators turn by a
+/// rotation per sample, no sine per sample, so the note is cheap to make in the audio thread.
+pub fn piano(rate: f32, midi: i32) -> Vec<f32> {
+    let f0 = crate::guitar::music::midi_to_hz(midi as f32);
+    let length = (rate * PIANO_SECONDS) as usize;
+    let mut out = vec![0.0f32; length];
+    // The fundamental rings longer on the low notes.
+    let ring = (2.6 * (261.6 / f0).powf(0.3)).clamp(1.0, 4.0);
+    // Inharmonicity: the partials of a stiff string a little sharp.
+    let stretch = 0.0003;
+    for n in 1..=16u32 {
+        let k = n as f32;
+        let f = k * f0 * (1.0 + stretch * k * k).sqrt();
+        if f > 0.45 * rate {
+            break;
+        }
+        let amplitude = 1.0 / k.powf(1.25);
+        let t60 = ring / (1.0 + 0.55 * (k - 1.0));
+        let decay = (-6.9 / (t60 * rate)).exp();
+        let (step_sin, step_cos) = (std::f32::consts::TAU * f / rate).sin_cos();
+        // The phase of each partial starts apart, the attack is not a click.
+        let (mut sin, mut cos) = (0.37 * k).sin_cos();
+        let mut gain = amplitude;
+        for sample in out.iter_mut() {
+            *sample += gain * sin;
+            (sin, cos) = (sin * step_cos + cos * step_sin, cos * step_cos - sin * step_sin);
+            gain *= decay;
+            if gain < 1e-4 {
+                break;
+            }
+        }
+    }
+    // The hammer: a few milliseconds of soft noise, then the attack ramp and the fade at the end.
     let mut noise = 0x2545_f491u32;
-    let mut line: Vec<f32> = (0..period)
-        .map(|_| {
+    let mut low = 0.0f32;
+    let hammer = (rate * 0.012) as usize;
+    let attack = (rate * 0.004) as usize;
+    let fade = (rate * 0.15) as usize;
+    for (i, sample) in out.iter_mut().enumerate() {
+        if i < hammer {
             noise ^= noise << 13;
             noise ^= noise >> 17;
             noise ^= noise << 5;
-            noise as f32 / u32::MAX as f32 * 2.0 - 1.0
-        })
-        .collect();
-    let length = (rate * 1.4) as usize;
-    let fade = (rate * 0.08) as usize;
-    let mut out = Vec::with_capacity(length);
-    let mut i = 0;
-    for n in 0..length {
-        let next = (i + 1) % period;
-        let value = 0.497 * (line[i] + line[next]);
-        line[i] = value;
-        i = next;
-        let tail = if n + fade > length { (length - n) as f32 / fade as f32 } else { 1.0 };
-        out.push(value * 0.35 * tail);
+            low += 0.2 * ((noise as f32 / u32::MAX as f32 * 2.0 - 1.0) - low);
+            *sample += 0.15 * low * (1.0 - i as f32 / hammer as f32);
+        }
+        if i < attack {
+            *sample *= i as f32 / attack as f32;
+        }
+        if i + fade > length {
+            *sample *= (length - i) as f32 / fade as f32;
+        }
+    }
+    let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    if peak > 0.0 {
+        for sample in &mut out {
+            *sample *= PIANO_LOUDNESS / peak;
+        }
     }
     out
 }
+
+/// The length of a piano note, and its peak.
+const PIANO_SECONDS: f32 = 1.6;
+const PIANO_LOUDNESS: f32 = 0.3;
 
 /// The samples of the clicks: the beats counted at the sample rate, so the clicks are exactly in
 /// time whatever the frame rate.
@@ -286,7 +333,7 @@ mod output {
                     clicker.set(shared.bpm.load(Ordering::Relaxed), shared.generation.load(Ordering::Relaxed));
                     if let Ok(mut notes) = shared.notes.try_lock() {
                         for (midi, delay) in notes.drain(..) {
-                            voices.push((super::pluck(rate, midi), -((delay * rate) as i64)));
+                            voices.push((super::piano(rate, midi), -((delay * rate) as i64)));
                         }
                     }
                     for frame in data.chunks_mut(channels.max(1)) {
@@ -365,7 +412,7 @@ mod output {
                     let _ = context.resume();
                 }
                 let rate = context.sample_rate();
-                let samples = super::pluck(rate, midi);
+                let samples = super::piano(rate, midi);
                 if let Ok(buffer) = context.create_buffer(1, samples.len() as u32, rate)
                     && buffer.copy_to_channel(&samples, 0).is_ok()
                 {
@@ -465,13 +512,16 @@ mod tests {
     }
 
     #[test]
-    fn plucks() {
-        let a = pluck(8000.0, 57);
-        assert_eq!(a.len(), (8000.0 * 1.4) as usize);
-        // Loud at first, quiet at the end.
+    fn a_piano_note() {
+        let a = piano(8000.0, 57);
+        assert_eq!(a.len(), (8000.0 * PIANO_SECONDS) as usize);
+        // Loud at first, quiet at the end, never past its peak.
         let energy = |s: &[f32]| s.iter().map(|v| v * v).sum::<f32>();
         assert!(energy(&a[..800]) > 10.0 * energy(&a[a.len() - 800..]));
-        assert!(a.iter().all(|v| v.abs() <= 0.36));
+        assert!(a.iter().all(|v| v.abs() <= PIANO_LOUDNESS + 1e-4));
+        // The low E of a bass still sounds: its partials are there.
+        let e1 = piano(48000.0, 28);
+        assert!(energy(&e1[..4800]) > 1.0);
     }
 
     #[test]

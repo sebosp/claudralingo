@@ -9,8 +9,8 @@
 //! with the time of each from the start of the section, for the timing with the metronome.
 use guitarpro::{Beat, BeatStatus, NoteType, Song};
 
-use crate::drills::Step;
-use crate::music::{Instrument, InstrumentKind, Position, Spelled};
+use crate::guitar::drills::Step;
+use crate::guitar::music::{Instrument, InstrumentKind, Position, Spelled};
 
 /// The measures of a section when the file has no marker, more for a long song: about this many
 /// sections at most.

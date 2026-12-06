@@ -1,8 +1,0 @@
-/target
-/dist
-mobile/target/
-
-# Signing keys stay out of the repository.
-*.jks
-*.jks.b64
-*.keystore

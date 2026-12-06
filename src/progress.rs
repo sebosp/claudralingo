@@ -46,10 +46,18 @@ pub enum ExerciseMode {
     Hanzi,
     /// Spencerian script and Copperplate on their guide sheets, see [`crate::penmanship`].
     Penmanship,
+    /// A book of the books folder, chapter after chapter, see [`crate::books`].
+    Book,
+    /// The words marked in the translated texts, five at a time: each typed five times, then its
+    /// English, with its meanings and their uses under the text, see [`crate::vocab::draw_drill`].
+    Words,
+    /// A sentence of the marked words, typed with its English and the dictionary entries of its
+    /// marked words under it, see [`crate::vocab::draw_sentence`].
+    Sentences,
 }
 
 impl ExerciseMode {
-    pub const ALL: [ExerciseMode; 15] = [
+    pub const ALL: [ExerciseMode; 18] = [
         ExerciseMode::Basic,
         ExerciseMode::Layers,
         ExerciseMode::Review,
@@ -63,6 +71,9 @@ impl ExerciseMode {
         ExerciseMode::BounceLeft,
         ExerciseMode::BounceRight,
         ExerciseMode::Shortcuts,
+        ExerciseMode::Book,
+        ExerciseMode::Words,
+        ExerciseMode::Sentences,
         ExerciseMode::Hanzi,
         ExerciseMode::Penmanship,
     ];
@@ -73,17 +84,20 @@ impl ExerciseMode {
             ExerciseMode::Layers => "Layer course",
             ExerciseMode::Review => "Warm-up: weak keys",
             ExerciseMode::Adaptability => "Adaptability",
-            ExerciseMode::Velocity => "Velocity",
+            ExerciseMode::Velocity => "Random words",
             ExerciseMode::Fluidness => "Fluidness",
             ExerciseMode::Quotes => "Quotes",
             ExerciseMode::Affirmations => "Affirmations",
             ExerciseMode::Custom => "Your text (paste)",
             ExerciseMode::Fingers => "Finger drill",
-            ExerciseMode::BounceLeft => "Left hand finger bounce",
-            ExerciseMode::BounceRight => "Right hand finger bounce",
+            ExerciseMode::BounceLeft => "aLtErNaTe - Left",
+            ExerciseMode::BounceRight => "aLtErNaTe - Right",
             ExerciseMode::Shortcuts => "Shortcuts & keys",
             ExerciseMode::Hanzi => "Hanzi (HSK 1-4)",
             ExerciseMode::Penmanship => "Spencerian & Copperplate",
+            ExerciseMode::Book => "Book",
+            ExerciseMode::Words => "Type your words",
+            ExerciseMode::Sentences => "Your sentences",
         }
     }
 
@@ -96,6 +110,7 @@ impl ExerciseMode {
         match self {
             ExerciseMode::Hanzi => Subject::Hanzi,
             ExerciseMode::Penmanship => Subject::Penmanship,
+            ExerciseMode::Book | ExerciseMode::Words | ExerciseMode::Sentences => Subject::Translation,
             _ => Subject::Typing,
         }
     }
@@ -106,16 +121,26 @@ impl ExerciseMode {
 pub enum Subject {
     #[default]
     Typing,
+    /// The books, the words marked in their translation and the sentences of those words: typed
+    /// as the touch typing is, a card of its own on the main menu (2026-11-27).
+    Translation,
     Hanzi,
     Penmanship,
 }
 
 impl Subject {
-    pub const ALL: [Subject; 3] = [Subject::Typing, Subject::Hanzi, Subject::Penmanship];
+    pub const ALL: [Subject; 4] = [Subject::Typing, Subject::Translation, Subject::Hanzi, Subject::Penmanship];
+
+    /// Typed through the Klavaro tutor, on the keyboard and the hands of the touch typing.
+    pub fn is_typed(self) -> bool {
+        matches!(self, Subject::Typing | Subject::Translation)
+    }
 
     pub fn name(self) -> &'static str {
         match self {
             Subject::Typing => "Touch typing",
+            // The card of the books: they are read for speed as well as translated.
+            Subject::Translation => "Books",
             Subject::Hanzi => "Hanzi",
             Subject::Penmanship => "Penmanship",
         }
@@ -125,8 +150,9 @@ impl Subject {
     pub fn modes(self) -> &'static [ExerciseMode] {
         match self {
             Subject::Typing => &ExerciseMode::ALL[..13],
-            Subject::Hanzi => &ExerciseMode::ALL[13..14],
-            Subject::Penmanship => &ExerciseMode::ALL[14..],
+            Subject::Translation => &ExerciseMode::ALL[13..16],
+            Subject::Hanzi => &ExerciseMode::ALL[16..17],
+            Subject::Penmanship => &ExerciseMode::ALL[17..],
         }
     }
 }
@@ -232,6 +258,62 @@ pub struct LayoutProgress {
     /// The auto shift missed: a capital held too long by mistake, a capital not held enough.
     pub auto_shift_long: u64,
     pub auto_shift_short: u64,
+    /// The version of the basic course the lesson numbers are of, see [`BASIC_COURSE`].
+    #[serde(default)]
+    pub basic_course: u8,
+    /// The version of the layer course the lesson numbers are of, see [`LAYER_COURSE`].
+    #[serde(default)]
+    pub layer_course: u8,
+}
+
+/// The version of the layer course: 1 since each row of a layer comes a mirrored pair of keys
+/// at a time (`crate::course::layer_lessons`), a lesson of version 0 being a whole row.
+pub const LAYER_COURSE: u8 = 1;
+
+/// The version of the basic course: 1 since Klavaro's lesson 40 became the lessons 40 to 42
+/// (the shifted row with `% ^` new, then `- =`, then `_ +`), its lessons 41 to 43 are 43 to 45.
+pub const BASIC_COURSE: u8 = 1;
+
+impl LayoutProgress {
+    /// The lesson numbers of an older basic course, in the lessons reached and the sessions.
+    fn migrate_basic_course(&mut self) {
+        if self.basic_course < 1 {
+            let renumber = |lesson: usize| if lesson > 40 { lesson + 2 } else { lesson };
+            self.basic_lesson = renumber(self.basic_lesson);
+            self.basic_unlocked = renumber(self.basic_unlocked);
+            for session in &mut self.sessions {
+                if session.mode == ExerciseMode::Basic {
+                    session.lesson = session.lesson.map(renumber);
+                }
+            }
+        }
+        self.basic_course = BASIC_COURSE;
+    }
+
+    /// The lesson numbers of the layer course of version 0, one lesson per row: the rows
+    /// passed stay passed, the row reached starts at its first pair.
+    pub fn migrate_layer_course(&mut self, layout: &crate::layout::Layout) {
+        if self.layer_course < 1 {
+            let lessons = crate::course::layer_lessons(layout);
+            let mut parts: Vec<&str> = Vec::new();
+            for l in &lessons {
+                if !parts.contains(&l.part.as_str()) {
+                    parts.push(&l.part);
+                }
+            }
+            let part_of = |old: usize| parts.get(old.saturating_sub(1)).copied();
+            let first = |old: usize| part_of(old).and_then(|p| lessons.iter().position(|l| l.part == p)).map_or(1, |i| i + 1);
+            let last = |old: usize| part_of(old).and_then(|p| lessons.iter().rposition(|l| l.part == p)).map_or(1, |i| i + 1);
+            self.layer_lesson = first(self.layer_lesson);
+            self.layer_unlocked = first(self.layer_unlocked);
+            for session in &mut self.sessions {
+                if session.mode == ExerciseMode::Layers {
+                    session.lesson = session.lesson.map(last);
+                }
+            }
+        }
+        self.layer_course = LAYER_COURSE;
+    }
 }
 
 impl Default for LayoutProgress {
@@ -251,6 +333,8 @@ impl Default for LayoutProgress {
             layer_unlocked: 1,
             auto_shift_long: 0,
             auto_shift_short: 0,
+            basic_course: BASIC_COURSE,
+            layer_course: LAYER_COURSE,
         }
     }
 }
@@ -303,10 +387,12 @@ pub struct Progress {
     pub mode: ExerciseMode,
     /// The last exercise of the touch typing, to go back to it from the hanzi.
     pub typing_mode: ExerciseMode,
+    /// The last exercise of the translation, to go back to it from the main menu.
+    pub translation_mode: ExerciseMode,
     /// The toolbar shows when the pointer is near the top, always in the full screen (F11).
     pub auto_hide_toolbar: bool,
-    /// The legends of the keys fade out while typing, they come back on errors.
-    pub fade_legends: bool,
+    /// The window opens in the full screen (F11 still leaves it).
+    pub start_full_screen: bool,
     /// Shows the layer and modifier keys to hold for the characters of the other layers.
     pub layer_trainer: bool,
     /// The help was shown once, on the first start.
@@ -315,8 +401,6 @@ pub struct Progress {
     /// No drifting background, no sparks, shakes nor breathing keys.
     pub reduce_motion: bool,
     pub show_hands: bool,
-    /// The on-screen keyboard under the text.
-    pub show_keyboard: bool,
     /// A click on every key typed, in the sound of a mechanical switch.
     pub key_clicks: bool,
     pub switch: crate::sounds::Switch,
@@ -347,6 +431,15 @@ pub struct Progress {
     pub daily_goal_minutes: u32,
     /// For the phones: no keyboard, the finger tips at the bottom and the layer to hold.
     pub compact: bool,
+    /// The keyboard and the hands folded down to a strip, the text takes their room.
+    pub keyboard_collapsed: bool,
+    /// The language of the words, the paragraphs, the quotes and the affirmations.
+    pub language: crate::language::Language,
+    /// The English of the Dutch texts under them, with the keyboard folded, see
+    /// [`crate::translate`].
+    pub translate: bool,
+    /// The books folder, the book being read and the place in each book.
+    pub books: crate::books::BooksProgress,
     /// The text pasted for the exercise "Your text" and its part being typed, 0 based.
     pub pasted_text: String,
     pub pasted_part: usize,
@@ -360,6 +453,14 @@ pub struct Progress {
     pub difficulty: crate::difficulty::Difficulty,
     /// The games of Survivor, the longest of each, see [`crate::survivor`].
     pub survivor: Vec<crate::survivor::Record>,
+    /// The guitar mode, see [`crate::guitar`]: its settings and its progress, `None` before the
+    /// first save (the files of the old guitar-exercises app are read then).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guitar_settings: Option<crate::guitar::settings::Settings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guitar: Option<crate::guitar::progress::Progress>,
+    /// The guitar was the last subject opened from the main menu: the menu starts on its card.
+    pub last_guitar: bool,
     pub layouts: BTreeMap<String, LayoutProgress>,
     /// The basic lesson whose drill was just passed: its real words come next, see
     /// [`crate::game::basic_words`]. Not saved, a new start begins with the next drill.
@@ -415,18 +516,21 @@ impl HanziWordStats {
 impl Default for Progress {
     fn default() -> Self {
         Progress {
+            guitar_settings: None,
+            guitar: None,
+            last_guitar: false,
             theme: ThemeMode::default(),
             layout: LayoutId::default(),
             mode: ExerciseMode::default(),
             typing_mode: ExerciseMode::default(),
+            translation_mode: ExerciseMode::Book,
             auto_hide_toolbar: false,
-            fade_legends: true,
+            start_full_screen: false,
             layer_trainer: true,
             help_seen: false,
             background: BackgroundLevel::default(),
             reduce_motion: false,
             show_hands: true,
-            show_keyboard: true,
             key_clicks: false,
             switch: crate::sounds::Switch::default(),
             large_text: false,
@@ -445,6 +549,10 @@ impl Default for Progress {
             warmup_return: None,
             daily_goal_minutes: 10,
             compact: cfg!(any(target_os = "android", target_os = "ios")),
+            keyboard_collapsed: false,
+            language: crate::language::Language::English,
+            books: Default::default(),
+            translate: false,
             fix_with_backspace: true,
             discrete_gpu: false,
             difficulty: crate::difficulty::Difficulty::Normal,
@@ -455,28 +563,31 @@ impl Default for Progress {
     }
 }
 
+/// The folder of the saves, on the platforms with files.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn config_dir() -> Option<std::path::PathBuf> {
+    storage::config_dir()
+}
+
 impl Progress {
     pub fn current(&mut self) -> &mut LayoutProgress {
         self.layouts.entry(self.layout.key().to_string()).or_default()
     }
 
     pub fn load() -> Self {
-        let mut progress: Progress = storage::read()
-            .and_then(|json| match serde_json::from_str(&json) {
-                Ok(progress) => Some(progress),
-                Err(err) => {
-                    warn!("Ignoring the unreadable progress file: {err}");
-                    None
-                }
-            })
-            .unwrap_or_default();
-        for layout in progress.layouts.values_mut() {
+        // An unreadable file is set aside, not overwritten by the next save (see `crate::saves`).
+        let mut progress: Progress = storage::load().unwrap_or_default();
+        crate::layout::set_custom_keymap(progress.custom_keymap.clone());
+        for (key, layout) in progress.layouts.iter_mut() {
             layout.klavaro.sanitize();
+            layout.migrate_basic_course();
+            if let Some(id) = crate::layout::LayoutId::ALL.iter().find(|id| id.key() == key) {
+                layout.migrate_layer_course(&id.build());
+            }
             // The lessons reached before the locks are open.
             layout.basic_unlocked = layout.basic_unlocked.max(layout.basic_lesson);
             layout.layer_unlocked = layout.layer_unlocked.max(layout.layer_lesson);
         }
-        crate::layout::set_custom_keymap(progress.custom_keymap.clone());
         crate::difficulty::set_current(progress.difficulty);
         progress
     }
@@ -543,8 +654,8 @@ mod storage {
         Some(base.join("claudralingo"))
     }
 
-    pub fn read() -> Option<String> {
-        std::fs::read_to_string(config_dir()?.join("progress.json")).ok()
+    pub fn load() -> Option<super::Progress> {
+        crate::saves::load(&config_dir()?.join("progress.json"))
     }
 
     pub fn write(json: &str) {
@@ -553,12 +664,8 @@ mod storage {
             return;
         };
         let path = dir.join("progress.json");
-        // Write to a temporary file first, the progress survives a crash while saving.
-        let tmp = dir.join("progress.json.tmp");
-        let result = std::fs::create_dir_all(&dir)
-            .and_then(|_| std::fs::write(&tmp, json))
-            .and_then(|_| std::fs::rename(&tmp, &path));
-        if let Err(err) = result {
+        // A daily backup, then a temporary file renamed over the old one.
+        if let Err(err) = crate::saves::write(&path, json) {
             error!("Unable to save the progress to {}: {err}", path.display());
         }
     }
@@ -572,8 +679,20 @@ mod storage {
         web_sys::window()?.local_storage().ok().flatten()
     }
 
-    pub fn read() -> Option<String> {
-        local_storage()?.get_item(KEY).ok().flatten()
+    pub fn load() -> Option<super::Progress> {
+        let storage = local_storage()?;
+        let json = storage.get_item(KEY).ok().flatten()?;
+        match serde_json::from_str(&json) {
+            Ok(progress) => Some(progress),
+            Err(err) => {
+                // Kept under another key, the next save does not overwrite it.
+                let aside = format!("{KEY}.unreadable-{}", super::now_unix_seconds());
+                let _ = storage.set_item(&aside, &json);
+                let _ = storage.remove_item(KEY);
+                log::error!("The saved progress is unreadable ({err}), kept as {aside}");
+                None
+            }
+        }
     }
 
     pub fn write(json: &str) {
@@ -585,6 +704,46 @@ mod storage {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_layer_lesson_of_a_whole_row_becomes_its_pairs() {
+        let layout = crate::layout::LayoutId::Corne36.build();
+        // Version 0: 1 Lower top row passed, 2 Raise home row open.
+        let json = r#"{"layer_lesson":2,"layer_unlocked":2,"sessions":[
+            {"mode":"Layers","lesson":1,"accuracy":96.0,"velocity":20.0,"fluidness":2.0,"finished_at":1}]}"#;
+        let mut progress: LayoutProgress = serde_json::from_str(json).unwrap();
+        progress.migrate_layer_course(&layout);
+        let lessons = crate::course::layer_lessons(&layout);
+        let name = |n: usize| lessons[n - 1].name.as_str();
+        assert_eq!(name(progress.layer_lesson), "Raise home row: pinkies");
+        assert_eq!(progress.layer_unlocked, progress.layer_lesson);
+        assert_eq!(name(progress.sessions[0].lesson.unwrap()), "Lower top row: + index fingers, inner column");
+        // Once only, and not for a new progress.
+        progress.migrate_layer_course(&layout);
+        assert_eq!(name(progress.layer_lesson), "Raise home row: pinkies");
+        let mut fresh = LayoutProgress { layer_lesson: 3, ..LayoutProgress::default() };
+        fresh.migrate_layer_course(&layout);
+        assert_eq!(fresh.layer_lesson, 3);
+    }
+
+    #[test]
+    fn the_lessons_after_40_move_by_two() {
+        let json = r#"{"basic_lesson":41,"basic_unlocked":43,"sessions":[
+            {"mode":"Basic","lesson":40,"accuracy":96.0,"velocity":20.0,"fluidness":2.0,"finished_at":1},
+            {"mode":"Basic","lesson":42,"accuracy":96.0,"velocity":20.0,"fluidness":2.0,"finished_at":2},
+            {"mode":"Book","lesson":null,"accuracy":96.0,"velocity":20.0,"fluidness":2.0,"finished_at":3}]}"#;
+        let mut layout: LayoutProgress = serde_json::from_str(json).unwrap();
+        layout.migrate_basic_course();
+        assert_eq!((layout.basic_lesson, layout.basic_unlocked), (43, 45));
+        let lessons: Vec<Option<usize>> = layout.sessions.iter().map(|s| s.lesson).collect();
+        assert_eq!(lessons, [Some(40), Some(44), None]);
+        // Once only, and not for a new progress.
+        layout.migrate_basic_course();
+        assert_eq!(layout.basic_lesson, 43);
+        let mut fresh = LayoutProgress { basic_lesson: 42, ..LayoutProgress::default() };
+        fresh.migrate_basic_course();
+        assert_eq!(fresh.basic_lesson, 42);
+    }
+
     use super::*;
 
     #[test]
@@ -607,10 +766,10 @@ mod tests {
         let mut back: Progress = serde_json::from_str(&json).unwrap();
         assert_eq!(back.current().key('x').misses, 3);
         assert_eq!(back.theme, ThemeMode::Dark);
-        assert!(back.fade_legends && back.layer_trainer);
-        // The files saved before the settings existed.
-        let old: Progress = serde_json::from_str(r#"{"theme":"Light","layouts":{}}"#).unwrap();
-        assert!(old.fade_legends);
+        assert!(back.layer_trainer);
+        // The files saved before the settings existed, and with the ones gone since.
+        let old: Progress = serde_json::from_str(r#"{"theme":"Light","layouts":{},"fade_legends":false,"show_keyboard":false}"#).unwrap();
+        assert!(old.layer_trainer);
         assert_eq!(old.theme, ThemeMode::Light);
     }
 }

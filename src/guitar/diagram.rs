@@ -2,8 +2,8 @@
 //! finger's color on each fret played, as on the fretboard of the drills.
 use bevy::prelude::*;
 
-use crate::drills::{Shape, ShapeKind};
-use crate::ui::{Fonts, colors, label};
+use crate::guitar::drills::{Shape, ShapeKind};
+use crate::guitar::ui::{Fonts, colors, label};
 
 const CELL: f32 = 24.0;
 const DOT: f32 = 19.0;
@@ -88,7 +88,7 @@ pub fn spawn_shape_diagram(parent: &mut ChildSpawnerCommands, shape: &Shape, fon
                                             align_items: AlignItems::Center,
                                             ..default()
                                         },
-                                        BackgroundColor(colors::FINGERS[f]),
+                                        BackgroundColor(colors::finger(f)),
                                         children![label(f.to_string(), fonts.bold(13.0), Color::WHITE)],
                                     ));
                                 }
@@ -111,10 +111,10 @@ pub fn spawn_finger_legend(parent: &mut ChildSpawnerCommands, fonts: &Fonts) {
             ..default()
         })
         .with_children(|row| {
-            for (finger, name) in crate::drills::FINGER_NAMES.iter().enumerate().skip(1) {
+            for (finger, name) in crate::guitar::drills::FINGER_NAMES.iter().enumerate().skip(1) {
                 row.spawn((
                     Node { padding: UiRect::axes(px(8), px(2)), border_radius: BorderRadius::all(px(10)), ..default() },
-                    BackgroundColor(colors::FINGERS[finger]),
+                    BackgroundColor(colors::finger(finger)),
                     children![label(format!("{finger} {name}"), fonts.bold(14.0), Color::WHITE)],
                 ));
             }

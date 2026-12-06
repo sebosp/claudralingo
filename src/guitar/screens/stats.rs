@@ -8,11 +8,11 @@
 //! in the text colors, the goal as a dashed line, a readout of the day under the pointer.
 use bevy::prelude::*;
 
-use crate::music::learning_order;
-use crate::practice;
-use crate::progress::{NoteStats, Progress};
-use crate::settings::Settings;
-use crate::ui::{Fonts, Screen, colors, label, percent_text, screen_root, scroll_area, size, spawn_top_bar};
+use crate::guitar::music::learning_order;
+use crate::guitar::practice;
+use crate::guitar::progress::{NoteStats, Progress};
+use crate::guitar::settings::Settings;
+use crate::guitar::ui::{Fonts, Screen, colors, label, percent_text, screen_root, scroll_area, size, spawn_top_bar};
 
 pub struct StatsPlugin;
 
@@ -81,7 +81,7 @@ fn spawn(mut commands: Commands, fonts: Res<Fonts>, settings: Res<Settings>, pro
     let names: Vec<String> = order.iter().map(|n| n.full_name()).collect();
     commands.spawn(screen_root(Screen::Stats)).with_children(|root| {
         spawn_top_bar(root, &format!("Statistics: {} with {} strings", settings.instrument.name(), settings.strings), Screen::Stats, fonts);
-        root.spawn(scroll_area()).observe(crate::ui::scroll_on_wheel).observe(crate::ui::scroll_on_drag).with_children(|list| {
+        root.spawn(scroll_area()).observe(crate::guitar::ui::scroll_on_wheel).observe(crate::guitar::ui::scroll_on_drag).with_children(|list| {
             spawn_overview(list, &progress, &settings, fonts);
             let done = record.exercises.values().filter(|d| d.stars() > 0).count();
             list.spawn(label(
@@ -119,7 +119,7 @@ fn spawn(mut commands: Commands, fonts: Res<Fonts>, settings: Res<Settings>, pro
                 }
                 for (key, name) in keys {
                     let d = &record.exercises[&key];
-                    let tier = crate::tempo::Tier::of(d);
+                    let tier = crate::guitar::tempo::Tier::of(d);
                     table_row(
                         list,
                         &[
@@ -430,7 +430,7 @@ fn spawn_calendars(list: &mut ChildSpawnerCommands, progress: &Progress, today: 
                             let starred = progress.days.get(&day).is_some_and(|d| d.starred > 0);
                             let fill = if starred { success } else { colors::button() };
                             let text = if starred {
-                                crate::theme::text_on(success)
+                                crate::guitar::theme::text_on(success)
                             } else if day > today {
                                 colors::dim()
                             } else {

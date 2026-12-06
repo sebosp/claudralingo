@@ -1,6 +1,6 @@
-//! The keyboard on the screen: the next key in green, the shift in purple, the layer and the
-//! modifier keys to hold in amber and backspace in red while there are errors to erase, like
-//! layer-tutor.
+//! The keyboard on the screen: the next key in green, the shift in purple, a key held longer
+//! for the auto shift in the orange of its advice, the layer and the modifier keys to hold in
+//! amber and backspace in red while there are errors to erase, like layer-tutor.
 //!
 //! The keys sit where the physical layout puts them, rotated thumbs included, and are drawn by
 //! [`KeyMaterial`] so the rotated ones keep smooth edges. The legends fade out while the typing
@@ -31,7 +31,7 @@ use crate::klavaro::UPSYM;
 use crate::klavaro::BACKSPACE;
 use crate::layout::{Chord, KeyName, Layout, Mods, Output, Plan, Special, Target};
 use crate::theme::tokens;
-use crate::ui::{KeyboardRoot, TrainerHint};
+use crate::ui::{CollapsedKeyboard, KeyboardRoot, TrainerHint};
 
 /// The space between two keys, in logical pixels.
 const GAP: f32 = 5.0;
@@ -79,6 +79,8 @@ pub enum KeyRole {
     Idle,
     Target,
     Shift,
+    /// The key of a capital or symbol of the auto shift, held longer: orange as its advice.
+    LongPress,
     Hold,
     /// Backspace while there are errors to erase, green: the next key to press.
     Erase,
@@ -92,6 +94,7 @@ impl KeyRole {
             KeyRole::Idle => (tokens::KEY_BG, tokens::KEY_TEXT),
             KeyRole::Target => (tokens::KEY_TARGET, tokens::KEY_TEXT_ON_HINT),
             KeyRole::Shift => (tokens::KEY_SHIFT, tokens::KEY_TEXT_ON_HINT),
+            KeyRole::LongPress => (tokens::ADVICE_BG, tokens::ADVICE_TEXT),
             KeyRole::Hold => (tokens::KEY_HOLD, tokens::KEY_TEXT_ON_HINT),
             // Backspace is the next key to press, it corrects the error: green as any next key.
             KeyRole::Erase => (tokens::KEY_TARGET, tokens::KEY_TEXT_ON_HINT),
@@ -190,7 +193,12 @@ impl Plugin for KeyboardPlugin {
         embedded_asset!(app, "key.wgsl");
         app.add_plugins(UiMaterialPlugin::<KeyMaterial>::default())
             .init_resource::<KeyboardView>()
-            .add_systems(Update, (rebuild_keyboard, update_hints, fill_hold_bars).chain().after(crate::game::GameSystems));
+            .add_systems(
+                Update,
+                (rebuild_keyboard, rebuild_collapsed, update_hints, fill_hold_bars, light_slivers)
+                    .chain()
+                    .after(crate::game::GameSystems),
+            );
     }
 }
 
@@ -242,6 +250,121 @@ fn rebuild_keyboard(
         sticky: Mods::NONE,
         clicks: Vec::new(),
     };
+}
+
+/// The front of the case of the folded keyboard.
+const CASE_FRONT: f32 = 14.0;
+/// How much of the front row peeks out over the case.
+const FRONT_PEEK: f32 = 6.0;
+/// How much higher each row further back peeks out, the keyboard tilts up at the back.
+const ROW_RISE: f32 = 4.0;
+/// The scale of the folded keyboard against the real one, a little narrower: it sits further away.
+const COLLAPSED_SCALE: f32 = 0.8;
+
+/// The top of a key peeking out of the folded keyboard, by the index of the key.
+#[derive(Component)]
+pub struct KeySliver(pub usize);
+
+/// The folded keyboard, as seen from the height of the desk: for each block, the front of its
+/// case, and the tops of the keys just over it, the rows at the back a little higher.
+fn rebuild_collapsed(
+    layout: Res<ActiveLayout>,
+    roots: Query<Entity, With<CollapsedKeyboard>>,
+    mut built: Local<bool>,
+    mut commands: Commands,
+) {
+    let Ok(root) = roots.single() else {
+        return;
+    };
+    if *built && !layout.is_changed() {
+        return;
+    }
+    *built = true;
+    commands.entity(root).despawn_children();
+    let layout = &layout.0;
+    let unit = layout.unit * COLLAPSED_SCALE;
+    for block in &layout.blocks {
+        let (x0, y0, x1, y1) = block.bounds(&layout.keys);
+        let rows = (y1 - y0).floor().max(1.0);
+        let width = (x1 - x0) * unit + 2.0 * PADDING * COLLAPSED_SCALE;
+        let height = CASE_FRONT + FRONT_PEEK + (rows - 1.0) * ROW_RISE;
+        let block_node = commands
+            .spawn((
+                Node { width: px(width), height: px(height), ..default() },
+                Pickable::IGNORE,
+                ChildOf(root),
+            ))
+            .id();
+        // From the back row to the front one, so that the front keys hide the ones behind.
+        let mut keys: Vec<(usize, f32, f32, f32)> = block
+            .keys
+            .iter()
+            .map(|&index| {
+                let pos = &layout.keys[index].pos;
+                let (cx, cy) = pos.center();
+                let depth = rows - 1.0 - (cy - y0).floor().min(rows - 1.0);
+                let w = pos.w * unit - GAP * COLLAPSED_SCALE;
+                (index, (cx - x0) * unit - w / 2.0 + PADDING * COLLAPSED_SCALE, w, depth)
+            })
+            .collect();
+        keys.sort_by(|a, b| b.3.total_cmp(&a.3));
+        for (index, left, w, depth) in keys {
+            let top = height - CASE_FRONT - FRONT_PEEK - depth * ROW_RISE;
+            commands.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(left),
+                    top: px(top),
+                    width: px(w),
+                    height: px(height - top),
+                    border: UiRect::all(px(1)),
+                    border_radius: BorderRadius::top(px(4)),
+                    ..default()
+                },
+                ThemeBackgroundColor(tokens::KEY_BG),
+                bevy::feathers::theme::ThemeBorderColor(tokens::KEY_BORDER),
+                KeySliver(index),
+                Pickable::IGNORE,
+                ChildOf(block_node),
+            ));
+        }
+        commands.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0),
+                bottom: px(0),
+                width: percent(100),
+                height: px(CASE_FRONT),
+                border_radius: BorderRadius::all(px(7)),
+                ..default()
+            },
+            ThemeBackgroundColor(tokens::KEYBOARD_CASE),
+            Pickable::IGNORE,
+            ChildOf(block_node),
+        ));
+    }
+}
+
+/// The tops of the folded keyboard take the colors of the keys to press, as the keys would.
+fn light_slivers(
+    changed: Query<(), Changed<KeyCap>>,
+    caps: Query<&KeyCap>,
+    slivers: Query<(Entity, &KeySliver, &ThemeBackgroundColor)>,
+    view: Res<KeyboardView>,
+    mut commands: Commands,
+) {
+    if changed.is_empty() && !view.is_changed() {
+        return;
+    }
+    for (entity, sliver, color) in &slivers {
+        let Some(role) = view.keys.get(sliver.0).and_then(|k| caps.get(k.node).ok()).map(|cap| cap.role) else {
+            continue;
+        };
+        let token = role.tokens().0;
+        if color.0 != token {
+            commands.entity(entity).insert(ThemeBackgroundColor(token));
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -376,7 +499,7 @@ pub fn hints(layout: &Layout, target: Option<Target>, shown_layer: Option<u8>) -
         return (roles, None);
     };
     // Purple: the key itself is held for the shift.
-    roles[plan.key] = if plan.auto_shift { KeyRole::Shift } else { KeyRole::Target };
+    roles[plan.key] = if plan.auto_shift { KeyRole::LongPress } else { KeyRole::Target };
     if let Some(shift) = plan.shift_key {
         roles[shift] = KeyRole::Shift;
     }
@@ -399,17 +522,18 @@ fn press_special(special: Special, mods: Mods) -> KeyPressed {
         Special::Space if plain => Some(' '),
         _ => None,
     };
-    KeyPressed { typed, chord: Some(Chord::new(mods, KeyName::Special(special))) }
+    let arrow = matches!(special, Special::Left | Special::Right | Special::Up | Special::Down).then_some(special);
+    KeyPressed { typed, chord: Some(Chord::new(mods, KeyName::Special(special))), arrow }
 }
 
 fn press_char(out: Output, long: bool, mods: Mods) -> KeyPressed {
     let shifted = long || mods.shift;
     if mods.ctrl || mods.alt || mods.super_key {
         let mods = Mods { shift: shifted, ..mods };
-        return KeyPressed { typed: None, chord: Some(Chord::new(mods, KeyName::Char(out.lo))) };
+        return KeyPressed { typed: None, chord: Some(Chord::new(mods, KeyName::Char(out.lo))), arrow: None };
     }
     let c = if shifted { out.up } else { out.lo };
-    KeyPressed { typed: Some(c), chord: Some(Chord::char(c)) }
+    KeyPressed { typed: Some(c), chord: Some(Chord::char(c)), arrow: None }
 }
 
 /// The keys clicked on the screen become key presses of the game, on the layer shown.
@@ -444,7 +568,7 @@ pub fn on_screen_keys(
             (Some(Special::Alt), _) => view.sticky.alt = !mods.alt,
             (Some(Special::Super), _) => view.sticky.super_key = !mods.super_key,
             (Some(Special::Shift), _) => view.sticky.shift = !mods.shift,
-            (Some(Special::Bluetooth(_) | Special::BluetoothClear | Special::Caps), _) => {}
+            (Some(Special::Bluetooth(_) | Special::BluetoothClear | Special::Caps | Special::Function(_)), _) => {}
             (Some(special), _) => {
                 pressed.write(press_special(special, mods));
                 view.sticky = Mods::NONE;
@@ -498,12 +622,19 @@ fn update_hints(
     let names = &layout.layer_names;
 
     // On a layer on the screen, a key of that layer when one types the target.
-    let (mut roles, plan) = hints(layout, coach.target, shown_layer);
+    let (mut roles, plan) = hints(layout, coach.target, shown_layer.or(coach.layer));
     let trainer_applies = (coach.layer_trainer && plan.as_ref().is_some_and(Plan::is_combo)) || coach.always_show;
-    let show_plan = coach.reveal || trainer_applies || coach.fade > HINT_FADE;
+    let hint_due = coach.reveal || coach.fade > HINT_FADE;
+    let show_plan = hint_due || trainer_applies;
     let mut in_plan = vec![false; layout.keys.len()];
     for key in plan.iter().flat_map(Plan::keys) {
         in_plan[key] = true;
+    }
+    // The layer trainer shows the layer and modifier keys to hold; the key typed with them fades
+    // as the keys of the base layer do, the numbers on a layer are not revealed for good.
+    if let Some(p) = plan.as_ref().filter(|_| trainer_applies && !hint_due && !coach.always_show) {
+        roles[p.key] = KeyRole::Idle;
+        in_plan[p.key] = false;
     }
     // The keys the view itself highlights, they are always shown.
     let mut forced = vec![false; layout.keys.len()];
@@ -671,8 +802,10 @@ fn update_hints(
     } else {
         match &plan {
             // The keys of a layer combination are highlighted already, the words are for the
-            // auto shift and the modifiers.
-            Some(plan) if trainer_applies && plan.layer == 0 => layout.describe(plan),
+            // modifiers. A capital of the auto shift goes without words, the user removed them.
+            Some(plan) if trainer_applies && plan.layer == 0 && !(plan.auto_shift && plan.mods.is_empty()) => {
+                layout.describe(plan)
+            }
             _ => String::new(),
         }
     };

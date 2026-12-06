@@ -17,9 +17,68 @@ const FONT_SIZE: f32 = 26.0;
 const LARGE: f32 = 1.4;
 /// The paragraphs are wrapped at this many characters.
 const MAX_COLUMNS: usize = 56;
+/// The room under a line for the meanings of its words, see [`crate::translate::gloss`].
+const GLOSS_HEIGHT: f32 = 18.0;
+const GLOSS_FONT_SIZE: f32 = 12.0;
+/// The width of the lines of the text.
+pub const TEXT_WIDTH: f32 = MAX_COLUMNS as f32 * CHAR_WIDTH;
 /// The lines shown before and after the line of the cursor.
 const LINES_BEFORE: usize = 1;
 const LINES_AFTER: usize = 2;
+/// The room above the first line of the text, under the stats.
+pub const TEXT_TOP: f32 = 16.0;
+/// At most this many lines after the one of the cursor, however much room there is.
+const MAX_AFTER: usize = 8;
+/// Two lines done stay above the one typed when this many lines fit.
+const ROOM_FOR_TWO_DONE: usize = 6;
+
+/// The height the text has, in logical pixels, between the stats and the keyboard: measured by
+/// the ui each frame (0 before the first layout).
+#[derive(Resource, Default, Clone, Copy, PartialEq)]
+pub struct TextRoom(pub f32);
+
+/// The height of a line of the text, with the meanings under it.
+fn line_height(progress: &crate::progress::Progress) -> f32 {
+    let gloss_room = if crate::translate::glosses_shown(progress) { GLOSS_HEIGHT } else { 0.0 };
+    LINE_HEIGHT * if progress.large_text { LARGE } else { 1.0 } + gloss_room
+}
+
+/// The sizes of the text, for what is to line up with it (see `crate::translate`).
+pub struct Metrics {
+    pub font_size: f32,
+    pub line_height: f32,
+    pub char_width: f32,
+    /// Added to the advance of the mono font (0.6 of its size) to make it a char width.
+    pub letter_spacing: f32,
+    pub columns: usize,
+}
+
+pub fn metrics(progress: &crate::progress::Progress) -> Metrics {
+    let scale = if progress.large_text { LARGE } else { 1.0 };
+    Metrics {
+        font_size: FONT_SIZE * scale,
+        line_height: LINE_HEIGHT * scale,
+        char_width: CHAR_WIDTH * scale,
+        letter_spacing: (CHAR_WIDTH - 0.6 * FONT_SIZE) * scale,
+        columns: (MAX_COLUMNS as f32 / scale) as usize,
+    }
+}
+
+/// The lines shown before and after the line of the cursor: as many as fit in the room left by
+/// the keyboard (folded or not), two lines done above the one typed when there is room for them.
+pub fn window(progress: &crate::progress::Progress, room: TextRoom) -> (usize, usize) {
+    if progress.compact || room.0 <= 0.0 {
+        return (LINES_BEFORE, LINES_AFTER);
+    }
+    let lines = (room.0 / line_height(progress)).floor() as usize;
+    let before = if lines >= ROOM_FOR_TWO_DONE { 2 } else { LINES_BEFORE };
+    (before, lines.saturating_sub(before + 1).clamp(LINES_AFTER, MAX_AFTER))
+}
+
+/// The lines done stay in place (they flash, they do not close), see [`crate::effects`].
+pub fn keeps_done_lines(progress: &crate::progress::Progress, room: TextRoom) -> bool {
+    window(progress, room).0 > LINES_BEFORE
+}
 
 /// The node of a character of the exercise, by its index in the text.
 #[derive(Component)]
@@ -52,10 +111,15 @@ impl PromptView {
 
 pub struct PromptPlugin;
 
+/// The text built and updated: what draws on its characters comes after.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PromptSystems;
+
 impl Plugin for PromptPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PromptView>()
-            .add_systems(Update, (rebuild_prompt, update_prompt).chain().after(crate::game::GameSystems));
+            .init_resource::<TextRoom>()
+            .add_systems(Update, (rebuild_prompt, update_prompt).chain().in_set(PromptSystems).after(crate::game::GameSystems));
     }
 }
 
@@ -94,29 +158,34 @@ fn state_tokens(state: CharState) -> (bevy::feathers::theme::ThemeToken, bevy::f
         CharState::Correct => (tokens::CHAR_CORRECT, tokens::TRANSPARENT),
         CharState::Wrong => (tokens::CHAR_WRONG, tokens::CHAR_WRONG_BG),
         CharState::Retouched => (tokens::CHAR_RETOUCHED, tokens::TRANSPARENT),
+        // Passed over with the arrows: left as it was.
+        CharState::Skipped => (tokens::CHAR_PENDING, tokens::TRANSPARENT),
     }
 }
 
 fn rebuild_prompt(
     exercise: Res<Exercise>,
     mut view: ResMut<PromptView>,
-    roots: Query<Entity, With<PromptRoot>>,
+    mut roots: Query<(Entity, &mut Node), With<PromptRoot>>,
     asset_server: Res<AssetServer>,
     progress: Res<crate::progress::Progress>,
+    room: Res<TextRoom>,
     mut commands: Commands,
-    mut built: Local<Option<(u64, bool)>>,
+    mut built: Local<Option<(u64, bool, bool)>>,
 ) {
-    let Ok(root) = roots.single() else {
+    let Ok((root, mut root_node)) = roots.single_mut() else {
         return;
     };
     // A new exercise has a new text, the large text other sizes.
     let large = progress.large_text;
-    if *built == Some((exercise.id, large)) {
+    let glosses = crate::translate::glosses_shown(&progress);
+    if *built == Some((exercise.id, large, glosses)) {
         return;
     }
-    *built = Some((exercise.id, large));
+    *built = Some((exercise.id, large, glosses));
     let scale = if large { LARGE } else { 1.0 };
     let (line_height, char_width) = (LINE_HEIGHT * scale, CHAR_WIDTH * scale);
+    let gloss_room = if glosses { GLOSS_HEIGHT } else { 0.0 };
     let max_columns = (MAX_COLUMNS as f32 / scale) as usize;
     commands.entity(root).despawn_children();
     let text = &exercise.tutor.text;
@@ -131,15 +200,20 @@ fn rebuild_prompt(
         visible_line: Some(0),
         ..default()
     };
-    for (start, end) in wrap(text, max_columns) {
+    let lines = wrap(text, max_columns);
+    // As wide as the widest line of the whole text, not of the lines shown: centered by its width,
+    // the text would move sideways each time a longer or shorter line scrolls in or out.
+    let widest = lines.iter().map(|&(start, end)| text[start..end].iter().filter(|c| **c != '\n').count()).max().unwrap_or(0);
+    root_node.min_width = px(widest as f32 * char_width);
+    for (start, end) in lines {
         // The nodes of this frame can not be queried yet, the first lines are visible already.
-        let visible = view.lines.len() <= LINES_AFTER;
+        let visible = view.lines.len() <= window(&progress, *room).1;
         let line = commands
             .spawn((
                 Node {
                     display: if visible { Display::Flex } else { Display::None },
                     flex_direction: FlexDirection::Row,
-                    height: px(line_height),
+                    height: px(line_height + gloss_room),
                     ..default()
                 },
                 PromptLine,
@@ -147,6 +221,9 @@ fn rebuild_prompt(
             ))
             .id();
         view.lines.push((line, start, end));
+        if glosses {
+            spawn_glosses(&mut commands, line, &text[start..end], line_height, char_width, &font);
+        }
         for (i, c) in text.iter().enumerate().take(end).skip(start) {
             if *c == '\n' {
                 continue;
@@ -170,6 +247,7 @@ fn rebuild_prompt(
                     ChildOf(line),
                 ))
                 .id();
+            marker_pen(&mut commands, node, i);
             let text = commands
                 .spawn((
                     Text::new(shown.to_string()),
@@ -184,6 +262,67 @@ fn rebuild_prompt(
     }
 }
 
+/// The marker pen on a character, see [`crate::vocab`]: pressed, dragged over, released.
+fn marker_pen(commands: &mut Commands, node: Entity, i: usize) {
+    use crate::vocab::Marker;
+    use bevy::picking::events::{PointerDragEnd, PointerDragEnter, PointerPress, PointerRelease};
+    use bevy::picking::pointer::PointerButton;
+    commands
+        .entity(node)
+        .observe(move |press: On<PointerPress>, mut markers: MessageWriter<Marker>| {
+            if press.button == PointerButton::Primary {
+                markers.write(Marker::Press(i));
+            }
+        })
+        .observe(move |drag: On<PointerDragEnter>, mut markers: MessageWriter<Marker>| {
+            if drag.button == PointerButton::Primary {
+                markers.write(Marker::Over(i));
+            }
+        })
+        .observe(move |release: On<PointerRelease>, mut markers: MessageWriter<Marker>| {
+            if release.button == PointerButton::Primary {
+                markers.write(Marker::Release);
+            }
+        })
+        .observe(move |end: On<PointerDragEnd>, mut markers: MessageWriter<Marker>| {
+            if end.button == PointerButton::Primary {
+                markers.write(Marker::Release);
+            }
+        });
+}
+
+/// The meanings of the words of a line under them, dim and small, as long as the word and its
+/// space.
+fn spawn_glosses(commands: &mut Commands, line: Entity, chars: &[char], line_height: f32, char_width: f32, font: &TextFont) {
+    let mut words: Vec<(usize, String)> = Vec::new();
+    for (i, c) in chars.iter().enumerate() {
+        if c.is_alphabetic() || (*c == '\'' && words.last().is_some_and(|(s, w)| s + w.chars().count() == i)) {
+            match words.last_mut() {
+                Some((start, word)) if *start + word.chars().count() == i => word.push(*c),
+                _ => words.push((i, c.to_string())),
+            }
+        }
+    }
+    let font = TextFont { font_size: FontSize::Px(GLOSS_FONT_SIZE), ..font.clone() };
+    for (start, word) in words {
+        let Some(gloss) = crate::translate::gloss(&word) else {
+            continue;
+        };
+        // The mono font is about 0.6 of its size wide; a character of room left before the next one.
+        let fits = ((((word.chars().count() + 1) as f32 * char_width) / (GLOSS_FONT_SIZE * 0.6)) as usize).saturating_sub(1);
+        let shown: String = if gloss.chars().count() > fits { gloss.chars().take(fits.saturating_sub(1)).chain(['…']).collect() } else { gloss.to_string() };
+        commands.spawn((
+            Text::new(shown),
+            font.clone(),
+            ThemedText,
+            ThemeTextColor(tokens::CHAR_PENDING),
+            Node { position_type: PositionType::Absolute, left: px(start as f32 * char_width), top: px(line_height - 6.0), ..default() },
+            Pickable::IGNORE,
+            ChildOf(line),
+        ));
+    }
+}
+
 /// The line of a character, the last one for what is after the text.
 fn line_of(lines: &[(Entity, usize, usize)], index: usize) -> usize {
     lines.iter().position(|(_, start, end)| (*start..*end).contains(&index)).unwrap_or(lines.len().saturating_sub(1))
@@ -192,15 +331,23 @@ fn line_of(lines: &[(Entity, usize, usize)], index: usize) -> usize {
 /// The line to show the others around: the one of the cursor, or while there are errors to
 /// erase the one of the first of them, a wrong key at the end of a line must not scroll it away.
 /// Typing on and on past the lines shown, the cursor stays on the screen.
-fn shown_line(lines: &[(Entity, usize, usize)], tutor: &crate::klavaro::tutor::Tutor) -> usize {
+fn shown_line(lines: &[(Entity, usize, usize)], tutor: &crate::klavaro::tutor::Tutor, after: usize) -> usize {
     let cursor = line_of(lines, tutor.cursor);
     match tutor.first_to_erase() {
-        Some(wrong) => line_of(lines, wrong).max(cursor.saturating_sub(LINES_AFTER)),
+        Some(wrong) => line_of(lines, wrong).max(cursor.saturating_sub(after)),
         None => cursor,
     }
 }
 
-fn update_prompt(exercise: Res<Exercise>, mut view: ResMut<PromptView>, mut nodes: Query<&mut Node, With<PromptLine>>, mut commands: Commands) {
+fn update_prompt(
+    exercise: Res<Exercise>,
+    progress: Res<crate::progress::Progress>,
+    mut view: ResMut<PromptView>,
+    mut nodes: Query<&mut Node, With<PromptLine>>,
+    room: Res<TextRoom>,
+    mut shown_window: Local<(usize, usize)>,
+    mut commands: Commands,
+) {
     let tutor = &exercise.tutor;
     if view.shown.len() != tutor.states.len() {
         return;
@@ -226,12 +373,26 @@ fn update_prompt(exercise: Res<Exercise>, mut view: ResMut<PromptView>, mut node
         }
         view.cursor = cursor;
     }
-    let line = shown_line(&view.lines, tutor);
+    let (before, after) = window(&progress, *room);
+    if *shown_window != (before, after) {
+        *shown_window = (before, after);
+        view.visible_line = None;
+        // The lines closed by a clean paragraph come back to be read, see `crate::effects`.
+        if before > LINES_BEFORE {
+            let height = line_height(&progress);
+            for (entity, _, _) in &view.lines {
+                if let Ok(mut node) = nodes.get_mut(*entity) {
+                    node.height = px(height);
+                }
+            }
+        }
+    }
+    let line = shown_line(&view.lines, tutor, after);
     if view.visible_line != Some(line) {
         view.visible_line = Some(line);
         for (i, (entity, _, _)) in view.lines.iter().enumerate() {
             if let Ok(mut node) = nodes.get_mut(*entity) {
-                let visible = i + LINES_BEFORE >= line && i <= line + LINES_AFTER;
+                let visible = i + before >= line && i <= line + after;
                 node.display = if visible { Display::Flex } else { Display::None };
             }
         }
@@ -261,19 +422,19 @@ mod tests {
             }
         };
         press(&mut tutor, "fj\u{b6}fj");
-        assert_eq!(shown_line(&lines, &tutor), 1);
+        assert_eq!(shown_line(&lines, &tutor, LINES_AFTER), 1);
         // Space instead of Enter on the second line: the view stays there.
         press(&mut tutor, " ");
         assert_eq!(line_of(&lines, tutor.cursor), 2);
-        assert_eq!(shown_line(&lines, &tutor), 1);
+        assert_eq!(shown_line(&lines, &tutor, LINES_AFTER), 1);
         // Typing on past the lines shown, the cursor stays visible.
         press(&mut tutor, "xxxxxxxxx");
         assert_eq!(line_of(&lines, tutor.cursor), 5);
-        assert_eq!(shown_line(&lines, &tutor), 3);
+        assert_eq!(shown_line(&lines, &tutor, LINES_AFTER), 3);
         // Everything erased, back to the line of the cursor.
         press(&mut tutor, &BACKSPACE.to_string().repeat(10));
         assert_eq!(tutor.retro_pos, 0);
-        assert_eq!(shown_line(&lines, &tutor), 1);
+        assert_eq!(shown_line(&lines, &tutor, LINES_AFTER), 1);
     }
 
     #[test]

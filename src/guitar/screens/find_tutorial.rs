@@ -2,16 +2,15 @@
 //! string, the octaves), the notes linked by lines on the fretboard and played out loud. The
 //! notes to find pulse; tapping one plays it. The first time, every note of a page is tapped
 //! before the next one; the last page leads to "every octave".
-use bevy::picking::events::PointerClick;
 use bevy::prelude::*;
 
-use crate::fretboard::{FretTapped, LinksLayer, Mark, MarksLayer, set_links, set_marks, spawn_fretboard};
-use crate::metronome::PlayNote;
-use crate::music::{Instrument, Position, Spelled};
-use crate::screens::find::FindLevel;
-use crate::settings::Settings;
-use crate::shapes::{Page, pages};
-use crate::ui::{Fonts, Screen, button, colors, label, screen_root, scroll_area, size, spawn_top_bar};
+use crate::guitar::fretboard::{FretTapped, LinksLayer, Mark, MarksLayer, set_links, set_marks, spawn_fretboard};
+use crate::guitar::metronome::PlayNote;
+use crate::guitar::music::{Instrument, Position, Spelled};
+use crate::guitar::screens::find::FindLevel;
+use crate::guitar::settings::Settings;
+use crate::guitar::shapes::{Page, pages};
+use crate::guitar::ui::{Fonts, Screen, button, colors, label, screen_root, scroll_area, size, spawn_top_bar};
 
 /// The seconds between the notes of a shape played.
 const NOTE_GAP: f32 = 0.55;
@@ -81,7 +80,7 @@ fn spawn(mut commands: Commands, fonts: Res<Fonts>, settings: Res<Settings>, mut
     commands.insert_resource(tutorial);
     commands.spawn(screen_root(Screen::FindTutorial)).with_children(|root| {
         spawn_top_bar(root, "Find them all: the shapes", Screen::FindTutorial, fonts);
-        root.spawn(scroll_area()).observe(crate::ui::scroll_on_wheel).observe(crate::ui::scroll_on_drag).with_children(|body| {
+        root.spawn(scroll_area()).observe(crate::guitar::ui::scroll_on_wheel).observe(crate::guitar::ui::scroll_on_drag).with_children(|body| {
             body.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(6), max_width: px(760), ..default() }).with_children(
                 |text| {
                     text.spawn((label("", fonts.text(size::TEXT), colors::dim()), TutorialText::Step));
@@ -101,7 +100,7 @@ fn spawn(mut commands: Commands, fonts: Res<Fonts>, settings: Res<Settings>, mut
             })
             .with_children(|row| {
                 row.spawn(button("Previous", fonts, colors::button())).observe(
-                    |_: On<PointerClick>, mut t: ResMut<Tutorial>, mut play: MessageWriter<PlayNote>| {
+                    |_: On<crate::nav::Chosen>, mut t: ResMut<Tutorial>, mut play: MessageWriter<PlayNote>| {
                         if t.page > 0 {
                             t.page -= 1;
                             turn(&mut t, &mut play);
@@ -109,14 +108,14 @@ fn spawn(mut commands: Commands, fonts: Res<Fonts>, settings: Res<Settings>, mut
                     },
                 );
                 row.spawn(button("Hear them", fonts, colors::button())).observe(
-                    |_: On<PointerClick>, t: Res<Tutorial>, mut play: MessageWriter<PlayNote>| {
+                    |_: On<crate::nav::Chosen>, t: Res<Tutorial>, mut play: MessageWriter<PlayNote>| {
                         for (i, midi) in t.sequence().into_iter().enumerate() {
                             play.write(PlayNote { midi, delay: i as f32 * NOTE_GAP });
                         }
                     },
                 );
                 row.spawn((button("Next", fonts, colors::button()), NextButton)).observe(
-                    |_: On<PointerClick>,
+                    |_: On<crate::nav::Chosen>,
                      mut t: ResMut<Tutorial>,
                      mut play: MessageWriter<PlayNote>,
                      mut settings: ResMut<Settings>,
@@ -173,8 +172,8 @@ fn render(
     marks: Query<(Entity, &MarksLayer)>,
     links: Query<Entity, With<LinksLayer>>,
     mut texts: Query<(&TutorialText, &mut Text)>,
-    mut nexts: Query<(&mut crate::ui::Btn, &mut BackgroundColor), With<NextButton>>,
-    mut expected: ResMut<crate::screens::Expected>,
+    mut nexts: Query<(&mut crate::guitar::ui::Btn, &mut BackgroundColor), With<NextButton>>,
+    mut expected: ResMut<crate::guitar::screens::Expected>,
 ) {
     if !t.dirty {
         return;
@@ -182,7 +181,7 @@ fn render(
     t.dirty = false;
     let page = t.current().clone();
     let next_target = page.targets.iter().copied().find(|p| !t.tapped.contains(p));
-    *expected = crate::screens::Expected { midi: next_target.map(|p| t.instrument.midi_at(p)), position: next_target };
+    *expected = crate::guitar::screens::Expected { midi: next_target.map(|p| t.instrument.midi_at(p)), position: next_target };
     let name = |p: &Position| Spelled::from_midi(t.instrument.midi_at(*p), false).name();
     if let Ok(layer) = marks.single() {
         let mut list: Vec<Mark> = page.shown.iter().map(|p| Mark::new(*p, name(p), colors::accent()).big()).collect();

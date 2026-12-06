@@ -78,6 +78,9 @@ struct RowClear {
     height: f32,
     /// Green when perfect, orange with one slip.
     color: Color,
+    /// The line flashes and stays: with the keyboard folded away the lines done are kept above
+    /// the one typed, to read on.
+    keep: bool,
 }
 
 /// A word of encouragement over a cleared line, rising and fading.
@@ -138,7 +141,8 @@ impl Plugin for EffectsPlugin {
                 animate_fades,
             )
                 .chain()
-                .after(crate::game::GameSystems),
+                // After the text is built: the rows and characters of a text just replaced are gone.
+                .after(crate::prompt::PromptSystems),
         );
     }
 }
@@ -277,42 +281,69 @@ fn celebrate(
     }
 }
 
-/// The lines typed without an error, once the cursor left them and no error of theirs waits for
-/// backspace: a closed line would hide the red character and the cursor coming back to it.
+/// The paragraphs of the prompt: the ranges of its visual lines from one Enter to the next. A
+/// paragraph wraps on several lines when it is long or zoomed in, it is one line of the exercise.
+fn paragraphs(text: &[char], lines: &[(Entity, usize, usize)]) -> Vec<std::ops::Range<usize>> {
+    let mut paragraphs = Vec::new();
+    let mut first = 0;
+    for (i, (_, _, end)) in lines.iter().enumerate() {
+        if *end >= text.len() || text[*end] == '\n' {
+            paragraphs.push(first..i + 1);
+            first = i + 1;
+        }
+    }
+    if first < lines.len() {
+        paragraphs.push(first..lines.len());
+    }
+    paragraphs
+}
+
+/// The paragraphs typed without an error, once Enter ended them and no error of theirs waits for
+/// backspace: a closed line would hide the red character and the cursor coming back to it. A
+/// line wrapped by the zoom is not cheered alone, only the whole sentence.
 #[allow(clippy::too_many_arguments)]
 fn detect_row_clears(
     exercise: Res<Exercise>,
     prompt: Res<PromptView>,
     progress: Res<crate::progress::Progress>,
+    room: Res<crate::prompt::TextRoom>,
     theme: Res<UiTheme>,
     lines: Query<(&Node, &UiGlobalTransform, &ComputedNode)>,
     mut commands: Commands,
-    mut cleared: Local<(u64, Vec<bool>)>,
+    mut cleared: Local<(u64, usize, Vec<bool>)>,
 ) {
     let tutor = &exercise.tutor;
-    if !exercise.mode.is_typing() || tutor.states.len() != prompt.chars.len() || prompt.lines().is_empty() {
+    let rows = prompt.lines();
+    if !exercise.mode.is_typing() || tutor.states.len() != prompt.chars.len() || rows.is_empty() {
         return;
     }
-    if cleared.0 != exercise.id || cleared.1.len() != prompt.lines().len() {
-        *cleared = (exercise.id, vec![false; prompt.lines().len()]);
+    let paragraphs = paragraphs(&tutor.text, rows);
+    if cleared.0 != exercise.id || cleared.1 != rows.len() || cleared.2.len() != paragraphs.len() {
+        *cleared = (exercise.id, rows.len(), vec![false; paragraphs.len()]);
     }
     let ended = tutor.query == TutorQuery::End;
-    for (i, (entity, start, end)) in prompt.lines().iter().enumerate() {
-        if cleared.1[i] || !tutor.is_done_before(*end) {
+    for (p, paragraph) in paragraphs.iter().enumerate() {
+        let (start, end) = (rows[paragraph.start].1, rows[paragraph.end - 1].2);
+        if cleared.2[p] || !tutor.is_done_before(end) {
             continue;
         }
-        cleared.1[i] = true;
+        cleared.2[p] = true;
+        // Passed over with the arrows (the code of the books): nothing to cheer.
+        if (start..end).any(|c| tutor.states[c] == CharState::Skipped) {
+            continue;
+        }
         // The slips: the runs of characters not typed right at once, one slip with the keys
         // typed on before backspace.
-        let slips = (*start..*end)
-            .filter(|c| tutor.states[*c] != CharState::Correct && (*c == *start || tutor.states[*c - 1] == CharState::Correct))
+        let slips = (start..end)
+            .filter(|c| tutor.states[*c] != CharState::Correct && (*c == start || tutor.states[*c - 1] == CharState::Correct))
             .count();
-        let Ok((node, transform, computed)) = lines.get(*entity) else {
-            continue;
-        };
         if slips > 1 || ended {
             continue;
         }
+        // The word and the sparks over the last line, the one just finished.
+        let Ok((_, transform, computed)) = lines.get(rows[paragraph.end - 1].0) else {
+            continue;
+        };
         let at = center(transform, computed);
         // A word over the line, still with reduced motion.
         let (words, token) = if slips == 0 { (&CHEERS[..], tokens::CHAR_CORRECT) } else { (&ALMOST[..], tokens::NEAR_MISS) };
@@ -329,11 +360,18 @@ fn detect_row_clears(
         if progress.reduce_motion {
             continue;
         }
-        let height = match node.height {
-            Val::Px(h) => h,
-            _ => computed.size().y * computed.inverse_scale_factor(),
-        };
-        commands.entity(*entity).insert(RowClear { age: 0.0, height, color });
+        // Every line of the paragraph flashes and closes up.
+        for (entity, _, _) in &rows[paragraph.clone()] {
+            let Ok((node, _, row)) = lines.get(*entity) else {
+                continue;
+            };
+            let height = match node.height {
+                Val::Px(h) => h,
+                _ => row.size().y * row.inverse_scale_factor(),
+            };
+            let keep = crate::prompt::keeps_done_lines(&progress, *room);
+            commands.entity(*entity).try_insert(RowClear { age: 0.0, height, color, keep });
+        }
         if slips > 0 {
             continue;
         }
@@ -371,8 +409,13 @@ fn animate_row_clears(
             let glow = if t < 0.0 { 0.0 } else { 1.0 - (t / ROW_FLASH_SECONDS).min(1.0) };
             let swell = (t / ROW_FLASH_SECONDS).clamp(0.0, 1.0);
             let mut scale = 1.0 + 0.25 * (swell * TAU / 2.0).sin();
-            // Then they pop away.
+            // Then they pop away, or kept, they settle back.
             let pop = ((t - ROW_FLASH_SECONDS) / ROW_POP_SECONDS).clamp(0.0, 1.0);
+            if row.keep {
+                background.0 = flash.with_alpha(0.85 * glow);
+                transform.scale = Vec2::splat(scale);
+                continue;
+            }
             scale *= 1.0 - pop * pop;
             background.0 = flash.with_alpha(0.85 * glow.max(0.5 * (1.0 - pop) * swell.min(1.0)));
             transform.scale = Vec2::splat(scale);
@@ -381,9 +424,15 @@ fn animate_row_clears(
         // The rows below move up into its place.
         let span = ROW_FLASH_SECONDS + ROW_POP_SECONDS + ROW_STAGGER * children.len() as f32;
         let close = ((row.age - span) / ROW_CLOSE_SECONDS).clamp(0.0, 1.0);
+        if row.keep {
+            if row.age >= span {
+                commands.entity(entity).try_remove::<RowClear>();
+            }
+            continue;
+        }
         node.height = px(row.height * (1.0 - close * close * (3.0 - 2.0 * close)));
         if close >= 1.0 {
-            commands.entity(entity).remove::<RowClear>();
+            commands.entity(entity).try_remove::<RowClear>();
         }
     }
 }
@@ -473,13 +522,14 @@ fn on_touch(
     progress: Res<crate::progress::Progress>,
     nodes: Query<(&UiGlobalTransform, &ComputedNode)>,
     fingers: Query<(&crate::hands::Finger, &UiGlobalTransform, &ComputedNode)>,
+    slivers: Query<(&crate::keyboard::KeySliver, &UiGlobalTransform, &ComputedNode)>,
     layout: Res<crate::game::ActiveLayout>,
     mut commands: Commands,
 ) {
     let calm = progress.reduce_motion;
     for touch in touches.read() {
         if let Some(key) = touch.pressed.and_then(|k| keyboard.node(k)) {
-            commands.entity(key).insert(Pressed { age: 0.0 });
+            commands.entity(key).try_insert(Pressed { age: 0.0 });
         }
         let (token, error) = match touch.result {
             TouchResult::Ok => (tokens::SPARK_OK, false),
@@ -490,20 +540,27 @@ fn on_touch(
         if calm {
             continue;
         }
-        if let Some(key) = touch.expected.and_then(|k| keyboard.node(k))
-            && let Ok((transform, node)) = nodes.get(key)
-        {
-            spawn_sparks(&mut commands, center(transform, node), theme.color(&token), error);
+        // A hidden node keeps a stale place (or none, the top left): the key on the keyboard, or
+        // its top peeking out of the folded one.
+        let shown = |node: &ComputedNode| node.size().x > 0.0 && node.size().y > 0.0;
+        let key_at = touch.expected.and_then(|k| {
+            let on_keyboard = keyboard.node(k).and_then(|key| nodes.get(key).ok()).filter(|(_, n)| shown(n));
+            let folded = slivers.iter().find(|(s, _, n)| s.0 == k && shown(n)).map(|(_, t, n)| (t, n));
+            on_keyboard.or(folded).map(|(t, n)| center(t, n))
+        });
+        if let Some(at) = key_at {
+            spawn_sparks(&mut commands, at, theme.color(&token), error);
         }
-        // The lines stream out of the finger that missed, in its color.
+        // The lines stream out of the finger that missed, in its color; out of the key when the
+        // hands are hidden (folded keyboard, no fingers).
         if error
             && let Some(spec) = touch.expected.and_then(|k| layout.0.keys.get(k))
-            && let Some((transform, node)) = fingers
+            && let Some(at) = fingers
                 .iter()
-                .find(|(f, _, _)| f.finger == spec.finger && (spec.finger != 5 || f.left == spec.left))
-                .map(|(_, t, n)| (t, n))
+                .find(|(f, _, n)| f.finger == spec.finger && (spec.finger != 5 || f.left == spec.left) && shown(n))
+                .map(|(_, t, n)| center(t, n))
+                .or(key_at)
         {
-            let at = center(transform, node);
             let color = theme.color(&tokens::FINGERS[spec.finger.min(9) as usize]);
             for _ in 0..9 {
                 let angle = -TAU / 4.0 + (fastrand::f32() - 0.5) * 2.2;
@@ -536,7 +593,7 @@ fn on_touch(
             .rev()
             .find(|i| tutor.states[*i] == CharState::Wrong);
         if let Some(entity) = wrong.and_then(|i| prompt.char_entity(i)) {
-            commands.entity(entity).insert(Shake { age: 0.0 });
+            commands.entity(entity).try_insert(Shake { age: 0.0 });
         }
     }
 }
@@ -551,7 +608,7 @@ fn fade_in_message(
     let is_end = exercise.tutor.query == TutorQuery::End;
     if is_end && !*was_end && !progress.reduce_motion {
         for entity in &messages {
-            commands.entity(entity).insert((FadeIn { age: 0.0 }, UiTransform::default()));
+            commands.entity(entity).try_insert((FadeIn { age: 0.0 }, UiTransform::default()));
         }
     }
     *was_end = is_end;
@@ -576,7 +633,7 @@ fn animate_keys(
             let k = (pressed.age / PRESS_SECONDS).min(1.0);
             scale *= 0.86 + 0.14 * (k * TAU / 4.0).sin();
             if pressed.age >= PRESS_SECONDS {
-                commands.entity(entity).remove::<Pressed>();
+                commands.entity(entity).try_remove::<Pressed>();
             }
         }
         let scale = Vec2::splat(scale);
@@ -593,7 +650,7 @@ fn animate_shakes(time: Res<Time>, mut shakes: Query<(Entity, &mut Shake, &mut U
         transform.translation = Val2::px(4.0 * (shake.age * 70.0).sin() * decay, 0.0);
         if shake.age >= SHAKE_SECONDS {
             transform.translation = Val2::ZERO;
-            commands.entity(entity).remove::<Shake>();
+            commands.entity(entity).try_remove::<Shake>();
         }
     }
 }
@@ -649,7 +706,30 @@ fn animate_fades(
             color.0 = color.0.with_alpha(k);
         }
         if k >= 1.0 {
-            commands.entity(entity).remove::<FadeIn>();
+            commands.entity(entity).try_remove::<FadeIn>();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wrapped_sentence_is_one_paragraph() {
+        // A long sentence wrapped on several lines by the zoom, then a short one.
+        let text: Vec<char> = format!("{}¶\nab cd¶\n", "word ".repeat(30)).chars().collect();
+        let lines: Vec<(Entity, usize, usize)> =
+            crate::prompt::wrap(&text, 20).into_iter().map(|(s, e)| (Entity::PLACEHOLDER, s, e)).collect();
+        assert!(lines.len() > 3);
+        let found = paragraphs(&text, &lines);
+        assert_eq!(found, vec![0..lines.len() - 1, lines.len() - 1..lines.len()]);
+        // The first ends with its Enter, the cheer waits for it.
+        assert_eq!(text[lines[found[0].end - 1].2], '\n');
+        // A text without a last new line still ends its paragraph.
+        let text: Vec<char> = "ab cd ef".chars().collect();
+        let lines: Vec<(Entity, usize, usize)> =
+            crate::prompt::wrap(&text, 3).into_iter().map(|(s, e)| (Entity::PLACEHOLDER, s, e)).collect();
+        assert_eq!(paragraphs(&text, &lines), vec![0..lines.len()]);
     }
 }

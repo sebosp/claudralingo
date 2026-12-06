@@ -36,6 +36,15 @@ pub const SURVIVOR_SHIELD_PER_LETTER: [f32; 4] = [3.0, 2.0, 1.5, 1.0];
 pub const SURVIVOR_MAX_WORD: [usize; 4] = [5, 7, 9, 12];
 /// The seconds a word takes from the edge to the player, in the order of [`Difficulty::ALL`].
 pub const SURVIVOR_APPROACH_SECONDS: [f32; 4] = [16.0, 13.0, 11.0, 9.0];
+/// The share of the words thrown that are fresh (the last lesson passed, the last hanzi
+/// learned), the rest known for longer; in the order of [`Difficulty::ALL`]. Reached after
+/// [`SURVIVOR_NEW_SHARE_RAMP`] seconds, from none at the start. See
+/// `reports/Known and new items in practice games.md`: about one word in ten, up to two for
+/// the strong players.
+pub const SURVIVOR_NEW_SHARE: [f32; 4] = [0.05, 0.10, 0.15, 0.20];
+pub const SURVIVOR_NEW_SHARE_RAMP: f32 = 60.0;
+/// The fewest words a pool holds: the lessons ahead fill it up when the ones passed give fewer.
+pub const SURVIVOR_MIN_POOL: usize = 24;
 /// The ink warrior: the pinyin shows under a hanzi word once it has this share of its way left
 /// to the player (1.0 from the start), never with `None`; in the order of [`Difficulty::ALL`].
 pub const SURVIVOR_PINYIN_REVEAL: [Option<f32>; 4] = [Some(1.0), Some(0.5), None, None];
@@ -51,6 +60,16 @@ impl Difficulty {
             Difficulty::Normal => "Normal",
             Difficulty::Hard => "Hard",
             Difficulty::Hardcore => "Hardcore",
+        }
+    }
+
+    /// A few words on the level, beside it in the settings.
+    pub fn explanation(self) -> &'static str {
+        match self {
+            Difficulty::Novice => "Slower, more errors allowed",
+            Difficulty::Normal => "The standard goals",
+            Difficulty::Hard => "Faster, fewer errors",
+            Difficulty::Hardcore => "Fails at the first wrong key",
         }
     }
 

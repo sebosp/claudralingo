@@ -19,19 +19,26 @@ fn plain(c: char) -> Option<&'static str> {
     })
 }
 
+/// A paragraph as the keyboard types it: the typographic quotes and dashes plain, the characters
+/// the keyboard does not have left out, the spaces collapsed.
+pub fn clean(paragraph: &str, typeable: impl Fn(char) -> bool) -> String {
+    let mut clean = String::new();
+    for c in paragraph.chars() {
+        match plain(c) {
+            Some(s) => clean.push_str(s),
+            None if c == ' ' || typeable(c) => clean.push(c),
+            None => {}
+        }
+    }
+    clean.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The lines of the text, ending with the paragraph symbol: `typeable` tells the characters
 /// the keyboard has.
 pub fn lines(raw: &str, typeable: impl Fn(char) -> bool) -> Vec<String> {
     let mut lines = Vec::new();
     for paragraph in raw.split('\n') {
-        let mut clean = String::new();
-        for c in paragraph.chars() {
-            match plain(c) {
-                Some(s) => clean.push_str(s),
-                None if c == ' ' || typeable(c) => clean.push(c),
-                None => {}
-            }
-        }
+        let clean = clean(paragraph, &typeable);
         let words: Vec<&str> = clean.split_whitespace().collect();
         let mut line = String::new();
         for word in words {

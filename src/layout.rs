@@ -100,6 +100,8 @@ pub enum Special {
     /// Selects a Bluetooth profile, from 0.
     Bluetooth(u8),
     BluetoothClear,
+    /// F1 to F24.
+    Function(u8),
 }
 
 impl Special {
@@ -143,6 +145,7 @@ impl Special {
             Special::Super => "GUI (Win/Cmd)",
             Special::Bluetooth(n) => return format!("Bluetooth {}", n + 1),
             Special::BluetoothClear => "Bluetooth clear",
+            Special::Function(n) => return format!("F{n}"),
         }
         .into()
     }
@@ -463,8 +466,16 @@ impl Plan {
 }
 
 impl Layout {
-    /// The keys to press for a character, the base layer first.
+    /// The keys to press for a character, the base layer first. A letter with an accent the
+    /// layout does not type is typed as its plain letter, see [`crate::language::accepts`].
     pub fn locate(&self, c: char) -> Option<KeyLocation> {
+        self.locate_exact(c).or_else(|| {
+            let base = crate::language::base_letter(c);
+            if base != c { self.locate_exact(base) } else { None }
+        })
+    }
+
+    fn locate_exact(&self, c: char) -> Option<KeyLocation> {
         for (i, key) in self.keys.iter().enumerate() {
             if key.special.and_then(Special::typed) == Some(c) {
                 return Some(KeyLocation { key: i, layer: 0, shift: false });
@@ -500,7 +511,8 @@ impl Layout {
         self.keys
             .iter()
             .enumerate()
-            .filter(move |(_, k)| k.special == Some(special))
+            // A key held for it too: the layer of `&lt 1 SPACE`, the shift of a home row mod.
+            .filter(move |(_, k)| k.special == Some(special) || k.hold == Some(special))
             .map(|(i, _)| i)
     }
 
@@ -572,8 +584,16 @@ impl Layout {
         })
     }
 
-    /// A character typed by a key of one layer, the special keys of the thumbs included.
+    /// A character typed by a key of one layer, the special keys of the thumbs included, a letter
+    /// with an accent as its plain letter as in [`Layout::locate`].
     pub fn locate_on(&self, c: char, layer: u8) -> Option<KeyLocation> {
+        self.locate_exact_on(c, layer).or_else(|| {
+            let base = crate::language::base_letter(c);
+            if base != c { self.locate_exact_on(base, layer) } else { None }
+        })
+    }
+
+    fn locate_exact_on(&self, c: char, layer: u8) -> Option<KeyLocation> {
         for (i, key) in self.keys.iter().enumerate() {
             match key.binding_on(layer) {
                 (Some(special), _) if special.typed() == Some(c) => {
@@ -690,8 +710,9 @@ impl Layout {
 
     /// The shifted character of the key of a character of the base layer, `C` for `c`.
     pub fn shifted(&self, c: char) -> char {
+        // On the layer of the character: `=` of Raise is `+` held longer, not the `S` of Base.
         self.locate(c)
-            .and_then(|l| self.keys[l.key].outputs.first().copied().flatten())
+            .and_then(|l| self.keys[l.key].outputs.get(l.layer as usize).copied().flatten())
             .map_or(c, |out| out.up)
     }
 
@@ -1183,6 +1204,62 @@ mod tests {
 
     /// The Typeractive default keymap.
     #[test]
+    fn the_plus_is_raise_and_the_s_key_held() {
+        let layout = corne36();
+        let plus = layout.locate('+').unwrap();
+        let s = layout.locate('s').unwrap();
+        assert_eq!((plus.key, plus.layer, plus.shift), (s.key, 2, true));
+        assert_eq!(layout.shifted('='), '+');
+        assert_eq!(layout.shifted('-'), '_');
+        assert_eq!(layout.shifted('s'), 'S');
+    }
+
+    #[test]
+    fn a_raise_lesson_shows_its_characters_on_raise() {
+        let layout = corne36();
+        let lessons = crate::course::layer_lessons(&layout);
+        let raise = lessons.iter().find(|l| l.chars.contains(&')') && l.layer == Some(2)).expect("a Raise lesson with )");
+        let plan = layout.plan_on(Target::Char(')'), raise.layer.unwrap()).unwrap();
+        assert_eq!((plan.layer, plan.shift), (2, false));
+        // On its own, the Lower one: the first layer that types it.
+        assert_eq!(layout.plan(Target::Char(')')).unwrap().layer, 1);
+    }
+
+    /// The characters typed in more than one way, `cargo test --lib typed_in_several_ways -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn typed_in_several_ways() {
+        let layout = corne36();
+        let names = &layout.layer_names;
+        let mut ways: std::collections::BTreeMap<char, Vec<String>> = Default::default();
+        for layer in 0..names.len() as u8 {
+            for (i, key) in layout.keys.iter().enumerate() {
+                let (special, out) = key.binding_on(layer);
+                let mut add = |c: char, long: bool| {
+                    let base = key.base_name(names);
+                    let way = format!("{}{}{}", if layer == 0 { String::new() } else { format!("{} + ", names[layer as usize]) }, if long { "long " } else { "" }, base);
+                    let entry = ways.entry(c).or_default();
+                    if !entry.contains(&way) && !(layer > 0 && key.is_inherited(layer)) {
+                        entry.push(way);
+                    }
+                    let _ = i;
+                };
+                if let Some(c) = special.and_then(Special::typed) {
+                    add(if c == crate::klavaro::UPSYM { '⏎' } else { c }, false);
+                } else if let Some(out) = out {
+                    add(out.lo, false);
+                    if out.up != out.lo {
+                        add(out.up, true);
+                    }
+                }
+            }
+        }
+        for (c, w) in ways.iter().filter(|(_, w)| w.len() > 1) {
+            println!("{c:?}: {}", w.join(" | "));
+        }
+    }
+
+    #[test]
     fn corne_layers() {
         let layout = corne36();
         assert_eq!(layout.keys.len(), 36);
@@ -1293,23 +1370,27 @@ mod klavaro_grid_tests {
         let grid = corne36().klavaro_grid();
         let set = |lesson| lesson_char_set(lesson, &grid).into_iter().collect::<String>();
         // The home row pinky of the Corne types `'`, `;` is on Raise.
-        assert_eq!(set(4), "a'");
+        assert_eq!(set(4), "asdfjkl'");
+        assert_eq!(crate::klavaro::basic::new_chars(4, &grid), vec!['a', '\'']);
         assert_eq!(set(10), "asdfghjkl'");
-        // Ctrl and Alt sit where `,` and `.` are on QWERTY, `.` where `/` is: the home keys of
-        // the fingers complete the lessons.
-        assert_eq!(set(22), "cdk");
-        assert_eq!(set(23), "xsl");
+        // Ctrl and Alt sit where `,` and `.` are on QWERTY, `.` where `/` is: a lesson with
+        // one new key, with the keys of the lessons before it.
+        let new = |lesson| crate::klavaro::basic::new_chars(lesson, &grid).into_iter().collect::<String>();
+        assert_eq!((set(22), new(22)), ("qwertyuiopcvm".into(), "c".into()));
+        assert_eq!(new(23), "x");
         assert_eq!(set(30), "zxcvbnm.");
-        // The number row is on the layers, later.
-        assert_eq!(set(32), "1234");
+        // The number row is on the layers, later, with the top row under it.
+        assert_eq!((set(32), new(32)), ("1234qwertyuiop".into(), "1234".into()));
         assert!(grid.is_inset(';') && grid.is_inset(','));
         for lesson in 1..=crate::klavaro::N_BASIC_LESSONS {
             let chars = lesson_char_set(lesson, &grid);
             assert!(!chars.is_empty(), "lesson {lesson}");
-            assert!(!draw_lesson(&chars).is_empty());
+            assert!(!draw_lesson(&chars, &[]).is_empty());
         }
-        // QWERTY keeps the lessons of Klavaro.
-        assert_eq!(lesson_char_set(4, &LayoutId::QwertyUs.build().klavaro_grid()), vec!['a', ';']);
+        // QWERTY keeps the keys of Klavaro, each new pair with the pairs before it.
+        let qwerty = LayoutId::QwertyUs.build().klavaro_grid();
+        assert_eq!(crate::klavaro::basic::new_chars(4, &qwerty), vec!['a', ';']);
+        assert_eq!(lesson_char_set(4, &qwerty).into_iter().collect::<String>(), "asdfjkl;");
     }
 }
 
@@ -1359,5 +1440,27 @@ mod zmk_layout_tests {
         assert_eq!(layout.layer_names, vec!["Base", "Lower", "Raise"]);
         assert!(layout.plan(Target::Char('{')).is_some_and(|p| p.layer == 2));
         assert!(custom_from_zmk("/ { keymap { }; };").is_err());
+    }
+
+    #[test]
+    fn the_typeractive_keymap_file_is_the_built_in_corne() {
+        // Its `as` hold-tap behavior has `bindings` too, before the layers.
+        let layout = custom_from_zmk(include_str!("../tests/data/typeractive_corne5.keymap")).expect("the keymap");
+        let built_in = corne36();
+        assert_eq!(layout.layer_names, vec!["Base", "Lower", "Raise"]);
+        assert_eq!(layout.keys.len(), built_in.keys.len());
+        for c in "aZ.>'\"!@#$%^&*()-_=+[]{}/?\\|`~,<:;0123456789".chars() {
+            let (a, b) = (layout.locate(c), built_in.locate(c));
+            assert_eq!(a.map(|l| (l.key, l.layer, l.shift)), b.map(|l| (l.key, l.layer, l.shift)), "{c}");
+        }
+        // With F1 to F4 on Lower under X C V B.
+        let with_f = include_str!("../tests/data/typeractive_corne5.keymap").replace(
+            "&bt BT_CLR   &trans       &trans       &trans       &trans",
+            "&bt BT_CLR   AS(F1)       AS(F2)       AS(F3)       AS(F4)",
+        );
+        let layout = custom_from_zmk(&with_f).expect("the keymap");
+        let x = layout.locate('x').unwrap().key;
+        assert_eq!(layout.keys[x].legend(1, false, &layout.layer_names), "F1");
+        assert_eq!(layout.locate_special_on(Special::Function(4), 1).map(|l| l.key), layout.locate('b').map(|l| l.key));
     }
 }

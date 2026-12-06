@@ -2,7 +2,7 @@
 //! pentatonics): one position that climbs the neck a little from string to string. Without Bevy.
 use serde::{Deserialize, Serialize};
 
-use crate::music::{Accidental, Instrument, LETTERS, Position, Spelled};
+use crate::guitar::music::{Accidental, Instrument, LETTERS, Position, Spelled};
 
 /// The roots offered, by pitch class from C: the usual spelling of each key.
 pub const ROOT_NAMES: [&str; 12] = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
@@ -254,7 +254,7 @@ pub fn permuted<T: Copy>(notes: &[T], order: &[u8]) -> Vec<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::music::{InstrumentKind, TuningPreset, midi_name};
+    use crate::guitar::music::{InstrumentKind, TuningPreset, midi_name};
 
     fn guitar() -> Instrument {
         Instrument::new(InstrumentKind::Guitar, 6, TuningPreset::Standard, 12)

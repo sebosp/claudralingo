@@ -5,11 +5,11 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::audio::NoteHeard;
-use crate::fretboard::FretTapped;
-use crate::progress::Progress;
-use crate::storage::now_unix_seconds;
-use crate::ui::Screen;
+use crate::guitar::audio::NoteHeard;
+use crate::guitar::fretboard::FretTapped;
+use crate::guitar::progress::Progress;
+use crate::guitar::storage::now_unix_seconds;
+use crate::guitar::ui::Screen;
 
 pub const SECONDS_PER_DAY: u64 = 86_400;
 /// A pause longer than this between two notes is not practice.

@@ -2,10 +2,10 @@
 //! round until the target, stays after a round under the goal and goes down 5 BPM after a second
 //! one in a row. Without Bevy.
 //!
-//! A round is clean when the notes are right (see [`crate::screens::drill::GOAL`]) and in time:
+//! A round is clean when the notes are right (see [`crate::guitar::screens::drill::GOAL`]) and in time:
 //! each note on its slot of the beat. The microphone hears a note some tens of milliseconds after
 //! the pluck, so the slots are measured from the player's own average offset, not from the click.
-use crate::progress::DrillRecord;
+use crate::guitar::progress::DrillRecord;
 
 pub const START_BPM: u32 = 60;
 pub const DEFAULT_TARGET_BPM: u32 = 100;
@@ -36,7 +36,9 @@ impl Tier {
 
     pub fn of(record: &DrillRecord) -> Option<Tier> {
         let npm = record.best_clean_npm;
-        (npm > 0).then(|| match TIER_NOTES_PER_MINUTE.iter().filter(|&&t| npm >= t).count() {
+        // The tiers at the difficulty of the record, the notes per minute scaled with it.
+        let scale = |t: &u32| record.difficulty.speed(*t as f64) as u32;
+        (npm > 0).then(|| match TIER_NOTES_PER_MINUTE.iter().filter(|&t| npm >= scale(t)).count() {
             0 => Tier::Basic,
             1 => Tier::Medium,
             2 => Tier::Advanced,
@@ -77,28 +79,40 @@ pub enum TempoChange {
     Slower(u32),
 }
 
-/// The tempo of a drill and its target, with the defaults for a drill never played in time.
+/// The tempo of a drill and its target. The target is the difficulty's
+/// ([`default_target_bpm`]), the same for every drill; the tempo starts at [`START_BPM`] and can
+/// be set up to [`max_bpm`], past the target, to go faster.
 pub fn tempo_of(record: &DrillRecord) -> (u32, u32) {
-    let target = if record.target_bpm == 0 { DEFAULT_TARGET_BPM } else { record.target_bpm };
+    let target = default_target_bpm();
     let bpm = if record.bpm == 0 { START_BPM.min(target) } else { record.bpm };
-    (bpm, target)
+    (bpm.clamp(MIN_BPM, max_bpm(target)), target)
 }
 
-/// Sets the tempo by hand: the misses start again, the target is never under the tempo.
-pub fn set_tempo(record: &mut DrillRecord, bpm: u32, target: u32) {
-    let target = target.clamp(MIN_BPM, MAX_BPM);
-    let bpm = bpm.clamp(MIN_BPM, MAX_BPM).min(target);
-    if (bpm, target) != tempo_of(record) {
+/// The fastest tempo the slider of the drill reaches: 120% of the target.
+pub fn max_bpm(target: u32) -> u32 {
+    (target * 6 / 5).min(MAX_BPM)
+}
+
+/// The target of a drill never set by hand: [`DEFAULT_TARGET_BPM`] scaled by the difficulty in
+/// play, see [`crate::difficulty::Difficulty::speed`], in steps of [`BPM_STEP`].
+pub fn default_target_bpm() -> u32 {
+    let scaled = crate::difficulty::current().speed(DEFAULT_TARGET_BPM as f64) / BPM_STEP as f64;
+    (scaled.round() as u32 * BPM_STEP).clamp(MIN_BPM, MAX_BPM)
+}
+
+/// Sets the tempo by hand, up to 120% of the target: the misses start again.
+pub fn set_tempo(record: &mut DrillRecord, bpm: u32) {
+    let (_, target) = tempo_of(record);
+    let bpm = bpm.clamp(MIN_BPM, max_bpm(target));
+    if bpm != tempo_of(record).0 {
         record.misses = 0;
     }
     record.bpm = bpm;
-    record.target_bpm = target;
 }
 
 /// The tempo after a round played at the current tempo.
 pub fn after_round(record: &mut DrillRecord, clean: bool) -> TempoChange {
     let (bpm, target) = tempo_of(record);
-    record.target_bpm = target;
     if clean {
         record.misses = 0;
         record.best_bpm = record.best_bpm.max(bpm);
@@ -173,23 +187,24 @@ mod tests {
     fn up_to_the_target() {
         let mut r = DrillRecord::default();
         assert_eq!(tempo_of(&r), (START_BPM, DEFAULT_TARGET_BPM));
-        set_tempo(&mut r, 90, 100);
+        set_tempo(&mut r, 90);
         assert_eq!(after_round(&mut r, true), TempoChange::Faster(95));
         assert_eq!(after_round(&mut r, true), TempoChange::Faster(100));
         assert!(!r.target_reached);
         assert_eq!(after_round(&mut r, true), TempoChange::TargetReached(100));
         assert!(r.target_reached);
         assert_eq!(r.best_bpm, 100);
-        // A higher target: on from there.
-        let bpm = r.bpm;
-        set_tempo(&mut r, bpm, 110);
-        assert_eq!(after_round(&mut r, true), TempoChange::Faster(105));
+        // Past the target by hand, up to 120%: it stays there.
+        set_tempo(&mut r, 110);
+        assert_eq!(after_round(&mut r, true), TempoChange::TargetReached(110));
+        set_tempo(&mut r, 500);
+        assert_eq!(tempo_of(&r).0, 120);
     }
 
     #[test]
     fn stay_then_slow_down() {
         let mut r = DrillRecord::default();
-        set_tempo(&mut r, 80, 120);
+        set_tempo(&mut r, 80);
         assert_eq!(after_round(&mut r, false), TempoChange::Again(80));
         assert_eq!(after_round(&mut r, false), TempoChange::Slower(75));
         // The count starts again at the new tempo.
@@ -197,7 +212,7 @@ mod tests {
         assert_eq!(after_round(&mut r, true), TempoChange::Faster(80));
         assert_eq!(after_round(&mut r, false), TempoChange::Again(80));
         // Never under the floor.
-        set_tempo(&mut r, MIN_BPM, 120);
+        set_tempo(&mut r, MIN_BPM);
         after_round(&mut r, false);
         assert_eq!(after_round(&mut r, false), TempoChange::Slower(MIN_BPM));
     }
@@ -229,13 +244,12 @@ mod tests {
         let mut r = DrillRecord::default();
         after_round(&mut r, false);
         assert_eq!(r.misses, 1);
-        // Slower by hand: the misses start again, the target is never under the tempo.
-        set_tempo(&mut r, 50, 100);
+        // Slower by hand: the misses start again; the target is the difficulty's.
+        set_tempo(&mut r, 50);
         assert_eq!(r.misses, 0);
-        set_tempo(&mut r, 50, 40);
-        assert_eq!(tempo_of(&r), (40, 40));
-        set_tempo(&mut r, 1000, 1000);
-        assert_eq!(tempo_of(&r), (MAX_BPM, MAX_BPM));
+        assert_eq!(tempo_of(&r), (50, DEFAULT_TARGET_BPM));
+        set_tempo(&mut r, 1);
+        assert_eq!(tempo_of(&r).0, MIN_BPM);
     }
 
     #[test]

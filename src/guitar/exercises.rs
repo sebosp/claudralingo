@@ -7,13 +7,13 @@
 //! The first exercise of a row is open when the row opens; the next one when the previous one has
 //! a star. A row opens at the start, or when the first three exercises of the row before have a
 //! star. The extra rows open together once revealed.
-use crate::drills::{
+use crate::guitar::drills::{
     SHAPES, ShapeKind, Step, distinct_orders, finger_orders, gap_shape, order_name, rotation_class, shape_steps, shift_positions,
     shift_steps,
 };
-use crate::music::Instrument;
-use crate::progress::InstrumentProgress;
-use crate::scales::{Scale, permuted, position, sequence};
+use crate::guitar::music::Instrument;
+use crate::guitar::progress::InstrumentProgress;
+use crate::guitar::scales::{Scale, permuted, position, sequence};
 
 /// The stars earned by the best round: 80%, 90% and every note right.
 pub const STAR_ACCURACY: [f32; 3] = [0.8, 0.9, 1.0];
@@ -27,7 +27,21 @@ pub const SEQUENCES: std::ops::RangeInclusive<u8> = 1..=6;
 pub const MAX_SKIP: u8 = 2;
 
 pub fn stars(accuracy: f32) -> u8 {
-    STAR_ACCURACY.iter().filter(|&&s| accuracy >= s - 1e-4).count() as u8
+    stars_at(accuracy, crate::difficulty::current())
+}
+
+/// The stars of an accuracy at a difficulty: the grade of the typing ([`crate::lessons::Grade`])
+/// against the goal of [`STAR_ACCURACY`]`[0]` scaled by the difficulty, one star per grade.
+pub fn stars_at(accuracy: f32, difficulty: crate::difficulty::Difficulty) -> u8 {
+    // The grades of every subject: Good from the goal, Great 60% of the way to 100, Legendary at
+    // 100%, see [`crate::lessons::Grade::of`].
+    let goal = 100.0 * crate::lessons::guitar_goal(difficulty);
+    crate::lessons::Grade::of(100.0 * accuracy as f64 + 1e-4, goal).map_or(0, |grade| grade as u8 + 1)
+}
+
+/// A star's accuracy at a difficulty.
+pub fn star_accuracy(normal: f32, difficulty: crate::difficulty::Difficulty) -> f32 {
+    (difficulty.accuracy(100.0 * normal as f64) / 100.0) as f32
 }
 
 /// The page of a section.
@@ -94,7 +108,7 @@ pub enum Kind {
     Shifts {
         growth: u8,
     },
-    /// A section of a song of the library, see [`crate::library`]: its steps come from there.
+    /// A section of a song of the library, see [`crate::guitar::library`]: its steps come from there.
     Song,
 }
 
@@ -383,13 +397,48 @@ impl Catalog {
             .collect()
     }
 
-    pub fn steps(&self, exercise: &Exercise, instrument: &Instrument, shifts: u8) -> Vec<Step> {
+    /// The place of an exercise among its kind and how many there are: the finger drills are the
+    /// sequences, numbered together; the others among the exercises of their page.
+    pub fn number(&self, key: &str) -> Option<(usize, usize)> {
+        let exercise = self.find(key)?;
+        let same: Vec<&Exercise> = match exercise.kind {
+            Kind::Finger { .. } => self.exercises().filter(|e| matches!(e.kind, Kind::Finger { .. })).collect(),
+            _ => {
+                let page = self.section_of(key)?.page();
+                self.on_page(page).filter(|e| !matches!(e.kind, Kind::Finger { .. })).collect()
+            }
+        };
+        let at = same.iter().position(|e| e.key == key)?;
+        Some((at + 1, same.len()))
+    }
+
+    /// The name of a lesson in the header: "Sequence 03/48" for a finger drill (it is always one
+    /// finger per fret, the shape is drawn), else its name and its place.
+    pub fn lesson_name(&self, key: &str) -> String {
+        let Some(exercise) = self.find(key) else { return String::new() };
+        match (exercise.kind, self.number(key)) {
+            (Kind::Finger { .. }, Some((n, total))) => format!("Sequence {n:02}/{total}"),
+            (_, Some((n, total))) => format!("{} {n:02}/{total}", exercise.name),
+            _ => exercise.name.clone(),
+        }
+    }
+
+    /// The exercise before or after one on its page, for the ‹ › of the header.
+    pub fn neighbor(&self, key: &str, forward: bool) -> Option<&Exercise> {
+        let page = self.section_of(key)?.page();
+        let all: Vec<&Exercise> = self.on_page(page).collect();
+        let at = all.iter().position(|e| e.key == key)?;
+        let to = if forward { at.checked_add(1)? } else { at.checked_sub(1)? };
+        all.get(to).copied()
+    }
+
+    pub fn steps(&self, exercise: &Exercise, instrument: &Instrument) -> Vec<Step> {
         match exercise.kind {
-            Kind::Finger { shape, order } => shape_steps(&SHAPES[shape], order, instrument, shifts),
+            Kind::Finger { shape, order } => shape_steps(&SHAPES[shape], order, instrument),
             Kind::Scale { group, skip } => scale_steps(&self.scale, instrument, group, skip),
             Kind::Permutation { order, len } => permutation_steps(&self.scale, instrument, &order[..len as usize]),
             Kind::Gaps { gap } => {
-                gap_shape(gap, instrument.frets).map(|s| shape_steps(&s, [1, 2, 3, 4], instrument, shifts)).unwrap_or_default()
+                gap_shape(gap, instrument.frets).map(|s| shape_steps(&s, [1, 2, 3, 4], instrument)).unwrap_or_default()
             }
             Kind::Shifts { growth } => shift_steps(growth, instrument),
             Kind::Song => Vec::new(),
@@ -441,8 +490,8 @@ pub fn permutation_steps(scale: &Scale, instrument: &Instrument, order: &[u8]) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::music::{InstrumentKind, TuningPreset};
-    use crate::progress::DrillRecord;
+    use crate::guitar::music::{InstrumentKind, TuningPreset};
+    use crate::guitar::progress::DrillRecord;
 
     fn guitar() -> Instrument {
         Instrument::new(InstrumentKind::Guitar, 6, TuningPreset::Standard, 12)

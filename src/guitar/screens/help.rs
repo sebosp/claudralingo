@@ -2,8 +2,8 @@
 //! tempo and the tiers mean, the streak, the keys.
 use bevy::prelude::*;
 
-use crate::settings::Settings;
-use crate::ui::{Fonts, Screen, colors, label, screen_root, scroll_area, size, spawn_top_bar};
+use crate::guitar::settings::Settings;
+use crate::guitar::ui::{Fonts, Screen, colors, label, screen_root, scroll_area, size, spawn_top_bar};
 
 pub struct HelpPlugin;
 
@@ -41,15 +41,15 @@ fn spawn(mut commands: Commands, fonts: Res<Fonts>, settings: Res<Settings>) {
     let sections: [(&str, String); 7] = [
         (
             "Playing",
-            "Play the note on the instrument, or tap it on the tablature. The microphone listens when it is on in the settings; a pickup or an audio interface hears best. While a note sounds, the drill says which finger plays it and whether it is sharp or flat. A pause names the next note and the finger. The fingers keep their colors everywhere:".to_string(),
+            "Play the note on the instrument, or tap it on the tablature. The microphone listens when it is on in the settings; a pickup or an audio interface hears best. While a note sounds, the drill says which finger plays it and whether it is sharp or flat. The hand at the bottom lifts the finger of the next note, as the hands of the touch typing do; after 7.5 seconds without a note the round pauses. The bar at the top shows how far the round is. The fingers keep their colors everywhere:".to_string(),
         ),
         (
             "Stars",
-            "One star for 80% of the notes right, two for 90%, three for all of them. A star opens the next level, three levels of a row open the next row, 30 stars reveal the extra exercises.".to_string(),
+            "The grades of the touch typing: Good from 80% of the notes right (one star, green), Great from 92% (two, gold), Legendary with every note right (three, indigo). Good opens the next lesson, three lessons of a row open the next row, 30 stars reveal the extra exercises. The menu shows the lessons on the same path as the typing.".to_string(),
         ),
         (
             "Tempo",
-            "With the metronome a round is clean at 90% right and 80% in time. A clean round speeds up 5 BPM, up to the target; a round under that keeps the tempo, a second one in a row slows down 5 BPM. Set the tempo and the target in the drill.".to_string(),
+            "With the metronome a round runs on the clock: each note has its slot, a slot without its note is missed, and more misses than a pass allows (20%) stop the round. It is clean at 90% right and 80% in time: a clean round speeds up 5 BPM, up to the target of the difficulty; a round under that keeps the tempo, a second one in a row slows down 5 BPM. The gear in the top bar shows the metronome and the tempo slider, up to 120% of the target.".to_string(),
         ),
         (
             "Tiers",
@@ -65,12 +65,12 @@ fn spawn(mut commands: Commands, fonts: Res<Fonts>, settings: Res<Settings>) {
         ),
         (
             "Keys",
-            format!("Esc goes back. {FULL_SCREEN}: full screen. Zoom: {ZOOM}. F1: this help."),
+            format!("Space starts a drill with the metronome: two bars of clicks (READY!, SET!), then GO!. Enter pauses a drill and goes on. F5 plays it again. Esc goes back. {FULL_SCREEN}: full screen. Zoom: {ZOOM}. F1: this help."),
         ),
     ];
     commands.spawn(screen_root(Screen::Help)).with_children(|root| {
         spawn_top_bar(root, "Help", Screen::Help, fonts);
-        root.spawn(scroll_area()).observe(crate::ui::scroll_on_wheel).observe(crate::ui::scroll_on_drag).with_children(|list| {
+        root.spawn(scroll_area()).observe(crate::guitar::ui::scroll_on_wheel).observe(crate::guitar::ui::scroll_on_drag).with_children(|list| {
             list.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(18), max_width: px(680), ..default() }).with_children(
                 |column| {
                     for (title, text) in sections {
@@ -78,7 +78,7 @@ fn spawn(mut commands: Commands, fonts: Res<Fonts>, settings: Res<Settings>) {
                             s.spawn(label(title, fonts.display(size::TITLE), colors::accent()));
                             s.spawn(label(text, fonts.text(size::LEAD), colors::text()));
                             if title == "Playing" {
-                                crate::diagram::spawn_finger_legend(s, fonts);
+                                crate::guitar::diagram::spawn_finger_legend(s, fonts);
                             }
                         });
                     }

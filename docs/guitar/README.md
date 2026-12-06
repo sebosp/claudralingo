@@ -1,3 +1,8 @@
+> Imported into claudralingo on 2026-11-11 with its history (the `guitar-exercises`
+> repository): the guitar is a mode of claudralingo, see the Guitar card of its main menu and
+> the Guitar tab of its settings. The build and install instructions below are those of the
+> old repository and no longer apply.
+
 # Guitar Exercises
 
 Finger drills and note reading for the guitar and the bass, made with [Bevy](https://bevyengine.org)
@@ -13,7 +18,12 @@ The four fingers of the fretting hand (1 index, 2 middle, 3 ring, 4 pinky) in ev
 strings, one fret higher, and back down in the reverse order. The tablature, the main view, shows
 the notes coming in the colors of the fingers; a tap on one plays it without a microphone.
 
-The levels are grouped by hand shape, from the easiest:
+The finger drills are the sequences, numbered 01, 02... as the lessons of the typing (the header
+shows "Sequence 03/48" and the order of the fingers between ‹ and ›, the arrows go to the one
+before or after). A sequence goes up the strings and back down, one fret higher at each turn,
+until the first finger has played its start fret an octave up: from fret 1 the last trips
+are 13-14-15-16 up and 17-16-15-14 down. The levels are grouped by hand
+shape, from the easiest:
 
 | Group | Shape                          | Frets of the fingers                                   |
 | ----- | ------------------------------ | ------------------------------------------------------ |
@@ -29,13 +39,48 @@ The levels are grouped by hand shape, from the easiest:
 Each group has the 6 orders of the fingers that are not rotations of each other (1-2-3-4, 2-3-4-1,
 3-4-1-2 and 4-1-2-3 loop into the same pattern), 1-2-3-4 and 4-3-2-1 first. A small diagram shows
 each shape: the frets, and a dot of the finger's color on each one played (the fingers have the
-same colors everywhere, in every theme). The accuracy and the speed (notes per minute) are recorded. A pause
-longer than the hint delay names the finger, the fret and the string. While a note sounds, the
-drill names the finger and says how far sharp or flat the note is; under the tablature the
-current note is on the staff with its name, and a tuner shows the microphone against it.
+same colors everywhere, in every theme). The accuracy and the speed (notes per minute) are recorded.
 
-With the metronome on (the default), each drill has its own tempo and a target tempo, 60 and 100
-BPM at first, both changed with - and + in the drill, with 1 to 4 notes per beat. A round is clean
+The drill screen works as the typing exercises do. A bar at the top shows how far the round is.
+The score is on top and the tablature under it, by the hand (it may fold away one day, as
+the keyboard of the typing): four bars, the one before the current bar, the current one and the
+two after it, column for column with the same bar lines, the notes with their lengths (black
+quarter and eighth notes, white half notes, the rhythm of the score for a song). The fretting
+hand of the touch typing sits centered and fixed at the bottom, in the same finger colors: the
+finger of the next note lifts and glows. The top row has the fingering, the accuracy and the
+notes in time. In the middle of the screen, read together: the note to play, big, and at its
+right the note heard (each in a box of a fixed width, written from its left, so a sharp or a
+flat never moves anything) with its frequency in Hz between three arrows a side (`tuner::spawn_arrow_tuner`,
+2026-11-28). The arrows light by how far it is: one within 30 cents (yellow), two within a
+semitone, three further (red), on the left when sharp (go down), on the right when flat (go up);
+in tune the note heard turns green. No words ("Target", "Play a note"): the places say it.
+The notes played wear how they went, in the tablature and on the score, as the characters typed
+in the touch typing (`CHAR_CORRECT`, `CHAR_RETOUCHED`, `CHAR_WRONG`): green right (and in time,
+against the player's own median delay, on the clock), yellow right after a wrong note or off the
+beat, red a slot gone by without its note. The finger of a note stays up on the hand for
+the length of the note, then the next one rises. The header is the toolbar of the typing (main menu, F5, lessons, statistics, help) and
+hides while a round is played, keeping its place.
+After 7.5 s without a note in the middle of a round it pauses; Space or
+Enter pauses it too and goes on (Space in the count-in stops it) (the time paused does not count, the metronome keeps its beat). F5
+plays the round again. At the end the results come in columns (the tempo in BPM, or the notes
+a minute without the metronome; the accuracy; the notes in time) with the change since the last
+round, the grade and its stars, the accuracy against the goal, and what kept a round from being
+clean. No buttons, as in the typing exercises: Enter or a click goes to the next level, or plays
+the round again when it did not pass; the target is raised in the metronome section.
+
+The metronome icon of the top bar (a gear until 2026-11-28) shows or hides the metronome section: the metronome icon turns it on or
+off, beside the beats of the bar, then the tempo and the target. With the metronome on (the
+default), Space starts a round: two bars of clicks, "Ready..." on the first and "Set..." on the
+second, then "GO" and the notes come at their time, each in a slot (halfway to the notes around it, 80 ms
+later for the microphone). A right note in its slot counts, a slot without it is missed; more
+misses than a pass leaves (20% of the notes) stop the round, failed. The target tempo is the
+difficulty's (100 BPM on Normal); the tempo starts at 60 and is set on a slider (the target
+marked at 100%, up to 120%) or with - and +. Without the metronome a round waits for each note.
+The speaker icon of the drill's top bar (lit when on; a setting with words until 2026-11-28),
+on by default (saved as `play_notes`, the old off not kept), plays the note to play at its time
+on a neutral piano voice (`metronome::piano`: stretched partials, the high ones softer and
+shorter, a soft hammer; the plucked string before sounded harsh), to train the ear and the time. The notes per beat are no longer a setting: the score shows the rhythm
+(quarter notes, the value kept from older settings files). A round is clean
 when 90% of the notes are right and 80% are in time: one slot after the previous note, near the
 player's usual place in the slot (a steady delay of the microphone is fine, drifting from the
 clicks is not). After a clean round the tempo goes up 5 BPM, up to the target; a clean round at the
@@ -72,12 +117,15 @@ opens on the first start, from the menu and with F1.
 
 ### Stars, tiers and the extra exercises
 
-A round earns a star for 80% of the notes right, two for 90%, three for all of them; a star opens
-the next exercise of the row, three in a row open the next row. The border of a tile is the tier
-of the fastest clean round with the metronome, in notes per minute (the tempo times the notes per
-beat), with the rarity colors of the games: Basic (gray), Medium (green, 160), Advanced (purple,
-240), Legendary (orange, 360). Two buttons: practice the weakest exercise (the fewest stars, then
-the lowest accuracy), unlock a level at random.
+The grades are those of the touch typing (`lessons::Grade`): Good from 80% of the notes right
+(one star, green), Great from 92% (two, gold), Legendary with every note right (three, indigo),
+scaled by the Difficulty. Good opens the next exercise of the row, three in a row open the next
+row. The menu is the lessons path of the typing, drawn by the same code from the same data
+(`lessons::guitar_sections`, `ui::spawn_section`): a row of drills or of the scale is a section,
+an exercise a tile with its grade, the songs, Learn notes and Find them all the last section. A
+lesson ahead opens with a click unless "Lock the lessons" is on, as in the typing. The scale is
+chosen in the Guitar tab of the settings. The tempo tiers (Basic, Medium 160, Advanced 240,
+Legendary 360 notes a minute) still show on the songs.
 
 The extra exercises appear at 30 stars: the scales skipping 3 strings or more (more than four
 strings apart), the wider gaps, the bigger shifts.
@@ -131,9 +179,10 @@ Three levels, the letters of the lines and the spaces always next to the staff:
 The theme (dark, light, Catppuccin Mocha and Latte, Tokyo Night, Storm and Day, Gruvbox, Nord,
 Dracula), the instrument (guitar 6 to 8 strings, bass 4 to 6), the tuning (standard, drop, half step down,
 or each string a semitone up or down, a 5-string bass with its low string in A for one), the frets
-(12 by default, up to 24), left-handed, the microphone with its noise gate and a tuner to the open
-strings, the hint delay, the drill length, the note names in the drills, the sharps and flats, the
-right answers that clear a note. The statistics show every drill played and every note with its
+(12 by default, up to 24), left-handed, the microphone with its noise gate, the hint delay, the
+sharps and flats of the note games, the scale as three dropdowns on one line (root, type, mode;
+the mode list follows the type). Since 2026-11-28 the tuner with its cents, the note names (always
+shown), the daily goal (10 minutes) and the answers that clear a note (3) are no longer settings. The statistics show every drill played and every note with its
 accuracy, its time to answer and the hints.
 
 The window is scaled to fit its size (a big screen or the full screen shows everything bigger, a

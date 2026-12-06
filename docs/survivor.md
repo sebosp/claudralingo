@@ -34,8 +34,10 @@ first, then the code and its tests.
     without a hit, at `SURVIVOR_SHIELD_PER_SECOND` of the difficulty.
     A word shot down also gives shield by its letters, `SURVIVOR_SHIELD_PER_LETTER` of the
     difficulty for each one: the long words give more.
-13. **Escape pauses** the game, and Escape again resumes it. The paused screen also leads back
-    to the main menu. Leaving the game in the middle (the main menu) does not record it.
+13. **Escape pauses** the game, and Escape again resumes it; **Escape twice within 1.5 s leaves**
+    for the main menu, as everywhere in the app (the first one shows "Press Esc again to leave the
+    game"). The paused screen also leads back to the main menu. Leaving the game in the middle
+    does not record it.
 
 ## The pace
 
@@ -55,6 +57,19 @@ first, then the code and its tests.
 18. A game is graded by its time survived, with the colors of the other grades: Good (green)
     from one minute, Great (gold) from three, Legendary (indigo) from five. The main menu shows
     the best one with the same three-part bar as the subjects.
+
+## The words
+
+20. The words are what the player has learned: the marine throws the common English words typed
+    with the letters of the basic lessons passed, the ink warrior the hanzi words of the levels
+    done and the words done of the current level. Nothing the player has never seen. The
+    freshest of them (the letters of the last lesson passed, the last three hanzi learned) are
+    thrown at `SURVIVOR_NEW_SHARE` of the difficulty (one word in ten on Normal), reached after
+    `SURVIVOR_NEW_SHARE_RAMP` seconds from none, the rest known for longer. A pool under
+    `SURVIVOR_MIN_POOL` words (the first lessons, the first level) is filled up with the lessons
+    ahead, so the game is playable from the start. The numbers follow
+    `reports/Known and new items in practice games.md`: about one item in ten new keeps a run
+    near 90% success, the pace that keeps learners playing without boring them.
 
 ## The pinyin of the ink warrior
 

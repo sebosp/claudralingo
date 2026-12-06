@@ -4,7 +4,9 @@
 //! backspace only beeps, and `tutor_eval_forward_backward` for the fluidness exercises. Here
 //! every exercise uses `tutor_eval_forward_backward`: a wrong touch moves forward, the following
 //! touches are wrong until the errors are erased with backspace, and the retyped characters count
-//! as errors.
+//! as errors. Backspace also goes back over the right characters, as far as wanted (a key hit
+//! with the wrong finger, typed again with the right one): the errors counted stay, the clock
+//! runs on, and the characters typed again count neither as touches nor as errors.
 use super::accuracy::Accuracy;
 use super::{BACKSPACE, HYPER_BACKSPACE, KbdGrid};
 
@@ -18,6 +20,8 @@ pub enum CharState {
     Wrong,
     /// Typed correctly after a correction, Klavaro's `char_retouched`.
     Retouched,
+    /// Passed over with the arrows, not typed (the code of the books).
+    Skipped,
 }
 
 /// Klavaro's `TutorQuery` without the intro, the first touch starts the timer.
@@ -59,6 +63,11 @@ pub struct Results {
     pub n_errors: usize,
 }
 
+/// Between the words: a space, the end of a line.
+fn is_gap(c: char) -> bool {
+    c.is_whitespace() || c == super::UPSYM
+}
+
 #[derive(Debug, Clone)]
 pub struct Tutor {
     pub text: Vec<char>,
@@ -87,6 +96,9 @@ pub struct Tutor {
     /// The character of the slip being fixed: with one error per slip, only it is retouched,
     /// the keys typed on after it are typed again as new keys.
     slip_at: Option<usize>,
+    /// The characters typed right once, then gone back over with backspace: typed again, they
+    /// count nothing.
+    went_back: Vec<bool>,
 }
 
 impl Tutor {
@@ -94,6 +106,7 @@ impl Tutor {
         let text: Vec<char> = text.chars().collect();
         Tutor {
             states: vec![CharState::Untouched; text.len()],
+            went_back: vec![false; text.len()],
             text,
             cursor: 0,
             query: Query::Start,
@@ -172,6 +185,106 @@ impl Tutor {
         }
     }
 
+    /// The start of the next word after the cursor, or the end of the text.
+    pub fn next_word(&self) -> usize {
+        let text = &self.text;
+        let mut i = self.cursor;
+        while i < text.len() && !is_gap(text[i]) {
+            i += 1;
+        }
+        while i < text.len() && is_gap(text[i]) {
+            i += 1;
+        }
+        i
+    }
+
+    /// The start of the word of the cursor, or of the one before when it is at its start.
+    pub fn previous_word(&self) -> usize {
+        let text = &self.text;
+        let mut i = self.cursor;
+        while i > 0 && is_gap(text[i - 1]) {
+            i -= 1;
+        }
+        while i > 0 && !is_gap(text[i - 1]) {
+            i -= 1;
+        }
+        i
+    }
+
+    /// The first character of the line (the paragraph) starting at `start`, after its spaces.
+    fn indented(&self, start: usize) -> usize {
+        let mut i = start;
+        while i < self.text.len() && self.text[i] == ' ' {
+            i += 1;
+        }
+        i
+    }
+
+    /// The start of the line after the one of the cursor, its indentation passed; the end of the
+    /// text after the last one.
+    pub fn next_line(&self) -> usize {
+        match self.text[self.cursor.min(self.text.len())..].iter().position(|c| *c == '\n') {
+            Some(n) => self.indented(self.cursor + n + 1),
+            None => self.text.len(),
+        }
+    }
+
+    /// The start of the line of the cursor, or of the line before when it is there already.
+    pub fn previous_line(&self) -> usize {
+        let line_start = |end: usize| self.text[..end].iter().rposition(|c| *c == '\n').map_or(0, |n| n + 1);
+        let here = self.indented(line_start(self.cursor));
+        if self.cursor > here || here == 0 {
+            return here.min(self.cursor);
+        }
+        let start = line_start(self.cursor);
+        if start == 0 { 0 } else { self.indented(line_start(start - 1)) }
+    }
+
+    /// At the start of a line, the first character after its indentation.
+    pub fn next_word_from_line_start(&self) -> usize {
+        self.indented(self.cursor)
+    }
+
+    /// The cursor moved without typing, the arrows of the books: forward, the characters passed
+    /// are skipped; back, they are to type again. Not while errors wait to be erased. The time
+    /// spent moving is not typing time. `Finished` past the end of the text.
+    pub fn move_to(&mut self, target: usize, now: f64) -> Outcome {
+        if self.query == Query::End || self.retro_pos > 0 {
+            return Outcome::Beep;
+        }
+        let target = target.min(self.text.len());
+        if target == self.cursor {
+            return Outcome::Beep;
+        }
+        if self.query == Query::ProcessTouches {
+            self.start += (now - self.last_touch).max(0.0);
+            self.last_touch = now;
+        }
+        if target > self.cursor {
+            for i in self.cursor..target {
+                if self.text[i] != '\n' {
+                    self.states[i] = CharState::Skipped;
+                }
+            }
+        } else {
+            for i in target..self.cursor {
+                // Typed right and gone back over: typed again, it counts nothing.
+                self.went_back[i] = matches!(self.states[i], CharState::Correct | CharState::Retouched);
+                self.states[i] = CharState::Untouched;
+            }
+        }
+        self.missed_here = false;
+        self.slip_at = None;
+        if target >= self.text.len() {
+            let elapsed = if self.query == Query::Start { 0.0 } else { now - self.start };
+            self.query = Query::End;
+            self.results = Some(self.calc_stats(elapsed));
+            return Outcome::Finished;
+        }
+        self.cursor = target;
+        Outcome::Erased
+    }
+
     fn advance(&mut self) -> bool {
         if self.cursor + 1 < self.text.len() {
             self.cursor += 1;
@@ -207,20 +320,26 @@ impl Tutor {
     fn eval_forward_backward(&mut self, user_chr: char, now: f64, accur: &mut Accuracy, grid: &KbdGrid) -> Outcome {
         if user_chr == BACKSPACE || user_chr == HYPER_BACKSPACE {
             self.last_touch = now;
-            // Only the errors can be erased.
-            if self.retro_pos == 0 || self.cursor == 0 {
+            if self.cursor == 0 {
                 return Outcome::Beep;
             }
             self.cursor -= 1;
             if self.text[self.cursor] == '\n' {
                 if self.cursor == 0 {
+                    self.cursor += 1;
                     return Outcome::Beep;
                 }
                 self.cursor -= 1;
             }
+            if self.retro_pos > 0 {
+                // An error erased.
+                self.retro_pos -= 1;
+                self.correcting += 1;
+            } else {
+                // A right character gone back over: typed again, it counts nothing.
+                self.went_back[self.cursor] = true;
+            }
             self.states[self.cursor] = CharState::Untouched;
-            self.retro_pos -= 1;
-            self.correcting += 1;
             if user_chr == HYPER_BACKSPACE && self.retro_pos > 0 {
                 return self.eval_forward_backward(HYPER_BACKSPACE, now, accur, grid);
             }
@@ -234,7 +353,14 @@ impl Tutor {
         // Klavaro takes Enter for a space too ("the line breaking bug"), not here: Space is
         // the habit to build, Enter only ends the lines (¶).
 
-        let outcome = if user_chr == real_chr && self.retro_pos == 0 {
+        let redo = crate::language::accepts(user_chr, real_chr) && self.retro_pos == 0 && self.went_back[self.cursor];
+        let outcome = if redo {
+            // Typed right before and gone back over: right again, nothing to count.
+            self.went_back[self.cursor] = false;
+            self.last_touch = now;
+            self.states[self.cursor] = CharState::Correct;
+            Outcome::Correct { expected: real_chr, touch_time: None }
+        } else if crate::language::accepts(user_chr, real_chr) && self.retro_pos == 0 {
             self.n_touchs += 1;
             let touch_time = now - self.last_touch;
             self.touch_times.push(touch_time);
@@ -259,6 +385,7 @@ impl Tutor {
         } else {
             self.last_touch = now;
             self.states[self.cursor] = CharState::Wrong;
+            self.went_back[self.cursor] = false;
             self.retro_pos += 1;
             let first = self.retro_pos == 1;
             if first {
@@ -271,7 +398,9 @@ impl Tutor {
             Outcome::Wrong { expected: real_chr, typed: user_chr, first }
         };
 
-        self.correcting = self.correcting.saturating_sub(1);
+        if !redo {
+            self.correcting = self.correcting.saturating_sub(1);
+        }
 
         // Go forward and test the end of the text.
         if !self.advance() {
@@ -290,7 +419,7 @@ impl Tutor {
     /// A wrong key keeps the cursor on the character, red until it is typed right: then it is
     /// one error, as a character fixed with backspace in Klavaro.
     fn eval_in_place(&mut self, user_chr: char, real_chr: char, now: f64, accur: &mut Accuracy, grid: &KbdGrid) -> Outcome {
-        if user_chr != real_chr {
+        if !crate::language::accepts(user_chr, real_chr) {
             self.last_touch = now;
             self.states[self.cursor] = CharState::Wrong;
             let first = !self.missed_here;
@@ -478,9 +607,10 @@ mod tests {
         assert_eq!(tutor.retro_pos, 0);
         assert_eq!(tutor.cursor, 1);
         assert_eq!(tutor.states[1], CharState::Untouched);
-        // Backspace over correct characters only beeps.
-        assert_eq!(type_str(&mut tutor, "\u{8}", &mut t, &mut accur), Outcome::Beep);
-        let last = type_str(&mut tutor, "j fj\u{b6}", &mut t, &mut accur);
+        // Backspace over the right f: typed again, it counts nothing.
+        assert_eq!(type_str(&mut tutor, "\u{8}", &mut t, &mut accur), Outcome::Erased);
+        assert_eq!(tutor.cursor, 0);
+        let last = type_str(&mut tutor, "fj fj\u{b6}", &mut t, &mut accur);
         assert_eq!(last, Outcome::Finished);
         // Two erased characters, the next two typed count as errors.
         assert_eq!(tutor.states[1], CharState::Retouched);
@@ -490,5 +620,57 @@ mod tests {
         assert_eq!(results.n_touchs, 6);
         assert_eq!(results.n_errors, 2);
         assert_eq!(accur.terror[0].ch, 'j');
+    }
+
+    #[test]
+    fn backspace_goes_back_over_the_right_characters_and_the_errors_stay() {
+        let mut tutor = Tutor::new("asdf a\u{b6}\n");
+        let mut accur = Accuracy::default();
+        let mut t = 0.0;
+        // s missed and fixed: one error. Then d and f typed right, with the wrong fingers.
+        type_str(&mut tutor, "ax\u{8}sdf", &mut t, &mut accur);
+        assert_eq!((tutor.n_errors, tutor.n_touchs, tutor.cursor), (1, 4, 4));
+        // Back over the two right ones, and over the retouched s: no beep, nothing erased.
+        assert_eq!(type_str(&mut tutor, "\u{8}\u{8}\u{8}", &mut t, &mut accur), Outcome::Erased);
+        assert_eq!(tutor.cursor, 1);
+        assert_eq!(tutor.expected(), Some('s'));
+        assert_eq!(tutor.states[1..4], [CharState::Untouched; 3]);
+        // Typed again: no new touches, no new errors, the clock ran on.
+        let last = type_str(&mut tutor, "sdf a\u{b6}", &mut t, &mut accur);
+        assert_eq!(last, Outcome::Finished);
+        assert_eq!(tutor.states[..4], [CharState::Correct, CharState::Correct, CharState::Correct, CharState::Correct]);
+        let results = tutor.results.unwrap();
+        assert_eq!((results.n_errors, results.n_touchs), (1, 7));
+        assert!(results.elapsed > 0.2 * 11.0);
+        // A wrong key after going back is a new error.
+        let mut tutor = Tutor::new("asdf\u{b6}\n");
+        type_str(&mut tutor, "asd\u{8}\u{8}x", &mut t, &mut accur);
+        assert_eq!((tutor.n_errors, tutor.retro_pos), (1, 1));
+        // At the start there is nothing to go back over.
+        assert_eq!(type_str(&mut Tutor::new("as\u{b6}\n"), "\u{8}", &mut t, &mut accur), Outcome::Beep);
+    }
+
+    #[test]
+    fn the_arrows_skip_words_and_lines() {
+        let mut tutor = Tutor::new("def f():\u{b6}\n    return 1\u{b6}\nend\u{b6}\n");
+        assert_eq!(tutor.next_word(), 4);
+        assert_eq!(tutor.move_to(tutor.next_word(), 1.0), Outcome::Erased);
+        assert_eq!(tutor.states[0], CharState::Skipped);
+        // The next line from its indentation on.
+        assert_eq!(tutor.next_line(), 14);
+        tutor.move_to(tutor.next_line(), 2.0);
+        assert_eq!(tutor.current_char(), Some('r'));
+        // Back to the start of the line, then of the line before.
+        tutor.move_to(tutor.next_word(), 3.0);
+        assert_eq!(tutor.previous_line(), 14);
+        tutor.move_to(14, 4.0);
+        assert_eq!(tutor.previous_line(), 0);
+        tutor.move_to(0, 5.0);
+        assert_eq!(tutor.states[0], CharState::Untouched);
+        // Past the last line, the end.
+        tutor.move_to(tutor.next_line(), 6.0);
+        tutor.move_to(tutor.next_line(), 6.0);
+        assert_eq!(tutor.move_to(tutor.next_line(), 7.0), Outcome::Finished);
+        assert_eq!(tutor.results.unwrap().n_touchs, 0);
     }
 }

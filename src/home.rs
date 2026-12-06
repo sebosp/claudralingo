@@ -1,5 +1,5 @@
-//! The main menu: a column in the middle of the window, a row per subject and two for the
-//! settings and the stats, the rows share the height and a tap on a phone goes in. A subject
+//! The main menu: a column in the middle of the window, a row per subject, the stats and the
+//! settings as icons at the top right, the rows share the height and a tap on a phone goes in. A subject
 //! shows its craft (keys in the colors of their fingers, two hanzi, a word in Spencerian
 //! script), its points (a lesson Good 1, Great 2, Legendary 3) and a bar in three parts, one per
 //! grade, each filling like a vial with the lessons that reached it; the settings and the stats
@@ -10,7 +10,7 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::feathers::theme::{ThemeBackgroundColor, UiTheme};
 use bevy::feathers::tokens as feathers_tokens;
-use bevy::picking::events::{PointerClick, PointerOut, PointerOver};
+use bevy::picking::events::{PointerOut, PointerOver};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use tiny_skia::{LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
@@ -24,6 +24,10 @@ use crate::ui::Panel;
 #[derive(Component, Default, Clone)]
 pub struct HomeOverlay;
 
+/// The stats and settings buttons at the top right, items of the menu's ring (see `fill_home`).
+#[derive(Component, Default, Clone)]
+struct HomeCog;
+
 /// The column of the rows.
 #[derive(Component, Default, Clone)]
 struct HomeColumn;
@@ -33,8 +37,10 @@ struct HomeColumn;
 enum Entry {
     Subject(Subject),
     Survivor(crate::survivor::Kind),
-    Settings,
-    Stats,
+    /// The game of the marked words beside the translation, see [`crate::matching`].
+    Match,
+    /// The guitar mode, see [`crate::guitar`].
+    Guitar,
 }
 
 /// The game of Survivor of a subject, its card beside the subject's.
@@ -42,7 +48,7 @@ fn survivor_of(subject: Subject) -> Option<crate::survivor::Kind> {
     match subject {
         Subject::Typing => Some(crate::survivor::Kind::Typing),
         Subject::Hanzi => Some(crate::survivor::Kind::Hanzi),
-        Subject::Penmanship => None,
+        Subject::Translation | Subject::Penmanship => None,
     }
 }
 
@@ -50,8 +56,16 @@ fn survivor_of(subject: Subject) -> Option<crate::survivor::Kind> {
 #[derive(Resource, Default)]
 struct FromHome(Option<Panel>);
 
+/// The card chosen last, the ring starts on it when the main menu comes back; the subject of
+/// the last exercise at first.
+#[derive(Resource, Default)]
+struct LastEntry(Option<Entry>);
+
 /// The word of the penmanship card, in the small letters of the course.
 const SCRIPT_WORD: &str = "write";
+
+/// The levels of the words of Match that fill its vials: Good, Great, Legendary (known).
+const MATCH_LEVELS: [u8; 3] = [1, 3, crate::vocab::KNOWN];
 
 /// The keys of the touch typing card: the left hand on the home row, a finger each.
 const HOME_KEYS: [char; 4] = ['a', 's', 'd', 'f'];
@@ -65,9 +79,11 @@ pub struct HomePlugin;
 impl Plugin for HomePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ScriptImage>()
+            .init_resource::<SecondEscape>()
             .init_resource::<FromHome>()
+            .init_resource::<LastEntry>()
             .add_systems(Startup, open_at_start)
-            .add_systems(Update, (back_home, show_home, fill_home).chain().after(crate::game::GameSystems));
+            .add_systems(Update, (back_home, show_home, fill_home, quit_on_double_escape, show_escape_hint).chain().after(crate::game::GameSystems));
     }
 }
 
@@ -80,13 +96,40 @@ pub fn overlay() -> impl Scene {
             height: percent(100),
             display: Display::None,
             justify_content: JustifyContent::Center,
-            padding: px(16),
+            // The top leaves the cog its room, the height of the toolbar of the lessons.
+            padding: UiRect::new(px(16), px(16), px(52), px(16)),
             overflow: Overflow::clip(),
         }
         ThemeBackgroundColor(feathers_tokens::WINDOW_BG)
         GlobalZIndex(45)
         HomeOverlay
         Children [
+            // The stats and the settings, icons at the top right as in the toolbar of the
+            // lessons; the arrows reach them from the top row.
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(8),
+                right: px(8),
+                column_gap: px(8),
+            }
+            Children [
+                @bevy::feathers::controls::FeathersButton {
+                    @caption: bsn! { @crate::icons::icon(crate::icons::Icon::Stats) }
+                }
+                crate::ui::Tooltip({"Stats"})
+                HomeCog
+                on(open_stats)
+                on(choose_stats)
+                --
+                @bevy::feathers::controls::FeathersButton {
+                    @caption: bsn! { @crate::icons::icon(crate::icons::Icon::Settings) }
+                }
+                crate::ui::Tooltip({"Settings"})
+                HomeCog
+                on(open_settings)
+                on(choose_settings)
+            ]
+            --
             Node {
                 width: percent(100),
                 max_width: px(1000),
@@ -97,6 +140,134 @@ pub fn overlay() -> impl Scene {
             HomeColumn
         ]
     }
+}
+
+/// A first Esc that waits for a second one: on the main menu it quits, in a lesson it leaves the
+/// lesson. One Esc by mistake does nothing but show the hint.
+#[derive(Resource, Default)]
+pub struct SecondEscape {
+    /// When the first Esc came, in the seconds of `Time<Real>`, and what the second one does.
+    first: Option<(f64, &'static str)>,
+}
+
+impl SecondEscape {
+    /// An Esc pressed at `now`: true when it is the second one, the action is done; the first one
+    /// shows "Press Esc again to {action}".
+    pub fn pressed(&mut self, now: f64, action: &'static str) -> bool {
+        if self.first.is_some_and(|(at, a)| a == action && now - at <= ESCAPE_SECONDS) {
+            self.first = None;
+            return true;
+        }
+        self.first = Some((now, action));
+        false
+    }
+
+    pub fn clear(&mut self) {
+        self.first = None;
+    }
+}
+
+/// The hint of the second Esc, over every screen.
+pub fn escape_hint() -> impl Scene {
+    bsn! {
+        Node {
+            position_type: PositionType::Absolute,
+            width: percent(100),
+            bottom: px(24),
+            justify_content: JustifyContent::Center,
+            display: Display::None,
+        }
+        Pickable::IGNORE
+        GlobalZIndex(500)
+        EscapeHint
+        Children [
+            Node {
+                padding: UiRect::axes(px(14), px(6)),
+                border_radius: BorderRadius::all(px(8)),
+            }
+            ThemeBackgroundColor(feathers_tokens::BUTTON_BG)
+            Children [ @bevy::feathers::display::label("") EscapeHintText ]
+        ]
+    }
+}
+
+#[derive(Component, Default, Clone)]
+struct EscapeHint;
+
+#[derive(Component, Default, Clone)]
+struct EscapeHintText;
+
+/// The time a second Esc counts.
+const ESCAPE_SECONDS: f64 = 1.5;
+
+/// Esc twice in a row on the main menu quits; the first one says so. Not the Esc that came to
+/// the main menu from the lesson list, nor in the browser, whose tab stays.
+fn quit_on_double_escape(
+    keys: Res<ButtonInput<KeyCode>>,
+    panel: Res<Panel>,
+    time: Res<Time<Real>>,
+    mut second: ResMut<SecondEscape>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if !cfg!(target_arch = "wasm32") && *panel == Panel::Home && !panel.is_changed() && keys.just_pressed(KeyCode::Escape) {
+        if second.pressed(time.elapsed_secs_f64(), "quit") {
+            exit.write(AppExit::Success);
+        }
+    }
+}
+
+/// Shows the hint while a second Esc would count, hides it after.
+fn show_escape_hint(
+    time: Res<Time<Real>>,
+    mut second: ResMut<SecondEscape>,
+    mut hints: Query<&mut Node, With<EscapeHint>>,
+    mut texts: Query<&mut Text, With<EscapeHintText>>,
+) {
+    if second.first.is_some_and(|(at, _)| time.elapsed_secs_f64() - at > ESCAPE_SECONDS) {
+        second.first = None;
+    }
+    let display = if second.first.is_some() { Display::Flex } else { Display::None };
+    for mut hint in &mut hints {
+        if hint.display != display {
+            hint.display = display;
+        }
+    }
+    if let Some((_, action)) = second.first {
+        let wanted = format!("Press Esc again to {action}");
+        for mut text in &mut texts {
+            if text.0 != wanted {
+                text.0 = wanted.clone();
+            }
+        }
+    }
+}
+
+/// The cog of the main menu: the settings on their General tab, closed the main menu again.
+fn open_settings(_: On<bevy::ui_widgets::Activate>, mut panel: ResMut<Panel>, mut from: ResMut<FromHome>, mut tab: ResMut<crate::ui::SettingsTab>, mut focus: ResMut<bevy::input_focus::InputFocus>) {
+    *tab = crate::ui::SettingsTab::General;
+    *panel = Panel::Settings;
+    from.0 = Some(Panel::Settings);
+    focus.clear();
+}
+
+/// The bars of the main menu: the stats of the subject of the last exercise.
+fn open_stats(_: On<bevy::ui_widgets::Activate>, mut panel: ResMut<Panel>, mut from: ResMut<FromHome>, mut focus: ResMut<bevy::input_focus::InputFocus>) {
+    *panel = Panel::Stats;
+    from.0 = Some(Panel::Stats);
+    focus.clear();
+}
+
+/// Enter on the bars, the ring on them.
+fn choose_stats(_: On<crate::nav::Chosen>, mut panel: ResMut<Panel>, mut from: ResMut<FromHome>) {
+    *panel = Panel::Stats;
+    from.0 = Some(Panel::Stats);
+}
+
+/// Enter on the cog, the ring on it.
+fn choose_settings(_: On<crate::nav::Chosen>, mut panel: ResMut<Panel>, mut from: ResMut<FromHome>, mut tab: ResMut<crate::ui::SettingsTab>) {
+    *tab = crate::ui::SettingsTab::General;
+    *panel = Panel::Settings;
+    from.0 = Some(Panel::Settings);
 }
 
 /// The settings or the stats opened from the main menu, once closed: the main menu again.
@@ -119,12 +290,25 @@ fn open_at_start(mut panel: ResMut<Panel>) {
     *panel = Panel::Home;
 }
 
-fn show_home(panel: Res<Panel>, mut overlays: Query<&mut Node, With<HomeOverlay>>) {
-    if !panel.is_changed() {
+/// The main menu while it is the panel, and while the guitar it opened is not built yet: the
+/// guitar's screen comes a frame later, the lesson under the menu (a hanzi box) showed for that
+/// frame (2026-11-19).
+///
+/// The settings and the statistics opened from the main menu show over it, not over the lesson
+/// of the last session: a hanzi box came up behind the settings of the guitar (2026-11-19).
+fn show_home(
+    panel: Res<Panel>,
+    from: Res<FromHome>,
+    guitar: Res<State<crate::guitar::ui::Screen>>,
+    mut overlays: Query<&mut Node, With<HomeOverlay>>,
+) {
+    if !panel.is_changed() && !guitar.is_changed() && !from.is_changed() {
         return;
     }
+    let opening_guitar = *panel == Panel::Guitar && *guitar.get() == crate::guitar::ui::Screen::Away;
+    let over_home = from.0 == Some(*panel);
     for mut node in &mut overlays {
-        let display = if *panel == Panel::Home { Display::Flex } else { Display::None };
+        let display = if *panel == Panel::Home || opening_guitar || over_home { Display::Flex } else { Display::None };
         if node.display != display {
             node.display = display;
         }
@@ -135,7 +319,11 @@ fn show_home(panel: Res<Panel>, mut overlays: Query<&mut Node, With<HomeOverlay>
 fn enter(progress: &mut Progress, subject: Subject) {
     progress.words_of = None;
     progress.mode = match subject {
-        Subject::Typing => progress.typing_mode,
+        // A typing mode saved before the translation had its card goes to the basic course.
+        Subject::Typing if progress.typing_mode.subject() == Subject::Typing => progress.typing_mode,
+        Subject::Typing => ExerciseMode::Basic,
+        Subject::Translation if progress.translation_mode.subject() == Subject::Translation => progress.translation_mode,
+        Subject::Translation => ExerciseMode::Book,
         Subject::Hanzi => ExerciseMode::Hanzi,
         Subject::Penmanship => ExerciseMode::Penmanship,
     };
@@ -153,12 +341,22 @@ fn fill_home(
     asset_server: Res<AssetServer>,
     mut script: ResMut<ScriptImage>,
     heroes: Res<crate::survivor::Heroes>,
+    (guitar_settings, guitar_progress, guitar_fonts): (
+        Res<crate::guitar::settings::Settings>,
+        Res<crate::guitar::progress::Progress>,
+        Res<crate::guitar::ui::Fonts>,
+    ),
     mut images: ResMut<Assets<Image>>,
     overlays: Query<Entity, With<HomeColumn>>,
+    cogs: Query<Entity, (With<HomeCog>, Without<crate::nav::NavItem>)>,
+    (last_entry, vocab): (Res<LastEntry>, Option<Res<crate::vocab::Vocab>>),
     mut commands: Commands,
 ) {
     if *panel != Panel::Home || !(panel.is_changed() || theme.is_changed()) {
         return;
+    }
+    for cog in &cogs {
+        commands.entity(cog).insert((crate::nav::NavItem(Panel::Home), crate::nav::NavBar, crate::nav::ring(None)));
     }
     let script = script.0.get_or_insert_with(|| images.add(script_image(SCRIPT_WORD))).clone();
     let font = |bold: bool, size: f32| TextFont {
@@ -173,14 +371,26 @@ fn fill_home(
     // The rows, each with its cards: a subject and its game of Survivor share one.
     let rows: Vec<Vec<Entry>> = Subject::ALL
         .into_iter()
-        .map(|s| std::iter::once(Entry::Subject(s)).chain(survivor_of(s).map(Entry::Survivor)).collect())
-        .chain([vec![Entry::Settings], vec![Entry::Stats]])
+        .map(|s| {
+            let game = match s {
+                Subject::Translation => Some(Entry::Match),
+                _ => survivor_of(s).map(Entry::Survivor),
+            };
+            std::iter::once(Entry::Subject(s)).chain(game).collect()
+        })
+        .chain([vec![Entry::Guitar]])
         .collect();
+    // The ring starts on the card chosen last, a subject is the one of the last exercise.
+    let start = match last_entry.0 {
+        // The guitar has no exercise mode of its own: a flag remembers it across starts.
+        None if progress.last_guitar => Entry::Guitar,
+        Some(Entry::Subject(_)) | None => Entry::Subject(progress.mode.subject()),
+        Some(entry) => entry,
+    };
     for root in &overlays {
         commands.entity(root).despawn_children();
         for cards in &rows {
-            // The subjects take more of the height than the settings and the stats.
-            let grow = if matches!(cards[0], Entry::Subject(_)) { 1.0 } else { 0.6 };
+            let grow = 1.0;
             let line = commands
                 .spawn((
                     Node { flex_grow: grow, flex_basis: px(0), min_height: px(64), flex_direction: FlexDirection::Row, column_gap: px(12), ..default() },
@@ -189,10 +399,9 @@ fn fill_home(
                 ))
                 .id();
         for &entry in cards {
-            let last = entry == Entry::Subject(progress.mode.subject());
-            let rest = theme.color(&if last { tokens::CURSOR } else { tokens::KEY_BORDER });
-            // A game of Survivor: the smaller card at the right.
-            let (grow, gap) = if matches!(entry, Entry::Survivor(_)) { (0.62, 14.0) } else { (1.0, 24.0) };
+            let rest = theme.color(&tokens::KEY_BORDER);
+            // A game: the smaller card at the right.
+            let (grow, gap) = if matches!(entry, Entry::Survivor(_) | Entry::Match) { (0.62, 14.0) } else { (1.0, 24.0) };
             let row = commands
                 .spawn((
                     Node {
@@ -208,9 +417,14 @@ fn fill_home(
                     },
                     BackgroundColor(theme.color(&tokens::KEY_BG)),
                     BorderColor::all(rest),
+                    crate::nav::NavItem(Panel::Home),
+                    crate::nav::ring(None),
                     ChildOf(line),
                 ))
                 .id();
+            if entry == start {
+                crate::nav::start_on(&mut commands, row);
+            }
             let hover = theme.color(&tokens::CURSOR);
             commands
                 .entity(row)
@@ -224,38 +438,44 @@ fn fill_home(
                         *border = BorderColor::all(rest);
                     }
                 })
+                .observe(crate::nav::click_chooses)
                 .observe(
-                    move |_: On<PointerClick>,
+                    move |_: On<crate::nav::Chosen>,
+                          mut last: ResMut<LastEntry>,
                           mut progress: ResMut<Progress>,
                           mut panel: ResMut<Panel>,
-                          mut from: ResMut<FromHome>,
-                          mut tab: ResMut<crate::ui::SettingsTab>,
                           mut new_exercise: MessageWriter<NewExercise>,
-                          mut starts: MessageWriter<crate::survivor::StartSurvivor>| {
+                          mut starts: MessageWriter<crate::survivor::StartSurvivor>,
+                          mut matches: MessageWriter<crate::matching::StartMatch>| {
+                        last.0 = Some(entry);
                         match entry {
+                            Entry::Match => {
+                                progress.last_guitar = false;
+                                enter(&mut progress, Subject::Translation);
+                                progress.save();
+                                matches.write(crate::matching::StartMatch);
+                            }
                             Entry::Survivor(kind) => {
                                 starts.write(crate::survivor::StartSurvivor(kind));
                             }
+                            Entry::Guitar => {
+                                progress.last_guitar = true;
+                                progress.save();
+                                *panel = Panel::Guitar;
+                            }
                             Entry::Subject(subject) => {
+                                progress.last_guitar = false;
                                 enter(&mut progress, subject);
                                 progress.save();
                                 new_exercise.write_default();
-                                *panel = Panel::None;
-                            }
-                            Entry::Settings => {
-                                *tab = crate::ui::SettingsTab::General;
-                                *panel = Panel::Settings;
-                                from.0 = Some(Panel::Settings);
-                            }
-                            Entry::Stats => {
-                                *panel = Panel::Stats;
-                                from.0 = Some(Panel::Stats);
+                                // The lesson list of the subject first, Esc comes back here.
+                                *panel = Panel::Lessons;
                             }
                         }
                     },
                 );
             // The craft or the icon, in a box of its own at the left.
-            let emblem_width = if matches!(entry, Entry::Survivor(_)) { 84.0 } else { EMBLEM_WIDTH };
+            let emblem_width = if matches!(entry, Entry::Survivor(_) | Entry::Match) { 84.0 } else { EMBLEM_WIDTH };
             let emblem = commands
                 .spawn((
                     Node { width: px(emblem_width), flex_shrink: 0.0, justify_content: JustifyContent::Center, align_items: AlignItems::Center, column_gap: px(5), ..default() },
@@ -299,12 +519,30 @@ fn fill_home(
                         ChildOf(emblem),
                     ));
                 }
-                Entry::Settings | Entry::Stats => {
-                    let icon = if entry == Entry::Settings { crate::icons::Icon::Settings } else { crate::icons::Icon::Stats };
+                Entry::Guitar => {
                     commands.spawn((
-                        Node { width: px(40), height: px(40), ..default() },
+                        Text::new("\u{1d11e}"),
+                        guitar_fonts.music(64.0),
+                        TextColor(theme.color(&feathers_tokens::TEXT_MAIN)),
+                        Pickable::IGNORE,
+                        ChildOf(emblem),
+                    ));
+                }
+                Entry::Subject(Subject::Translation) => {
+                    commands.spawn((
+                        Node { width: px(88), height: px(88), ..default() },
                         ImageNode::default(),
-                        crate::icons::IconNode(icon),
+                        crate::icons::IconNode(crate::icons::Icon::Book),
+                        crate::icons::IconTint(feathers_tokens::TEXT_MAIN),
+                        Pickable::IGNORE,
+                        ChildOf(emblem),
+                    ));
+                }
+                Entry::Match => {
+                    commands.spawn((
+                        Node { width: px(64), height: px(64), ..default() },
+                        ImageNode::default(),
+                        crate::icons::IconNode(crate::icons::Icon::Match),
                         crate::icons::IconTint(feathers_tokens::TEXT_MAIN),
                         Pickable::IGNORE,
                         ChildOf(emblem),
@@ -317,11 +555,26 @@ fn fill_home(
             let name = match entry {
                 Entry::Subject(subject) => subject.name(),
                 Entry::Survivor(_) => "Survivor",
-                Entry::Settings => "Settings",
-                Entry::Stats => "Stats",
+                Entry::Match => "Match",
+                Entry::Guitar => "Guitar",
             };
             commands.spawn((Text::new(name), font(true, 26.0), TextColor(theme.color(&feathers_tokens::TEXT_MAIN)), Pickable::IGNORE, ChildOf(text)));
-            if let Entry::Subject(subject) = entry {
+            if entry == Entry::Match {
+                // The levels of the marked words: a vial per grade, Legendary the words known.
+                let levels: Vec<u8> = vocab.as_ref().map(|v| v.words.iter().map(|w| w.level).collect()).unwrap_or_default();
+                let known = levels.iter().filter(|l| **l >= crate::vocab::KNOWN).count();
+                commands.spawn((
+                    Text::new(format!("{known}/{} words known.", levels.len())),
+                    font(false, 15.0),
+                    TextColor(theme.color(&feathers_tokens::TEXT_DIM)),
+                    Pickable::IGNORE,
+                    ChildOf(text),
+                ));
+                let shares = MATCH_LEVELS.map(|level| if levels.is_empty() { 0.0 } else { levels.iter().filter(|l| **l >= level).count() as f32 / levels.len() as f32 });
+                spawn_vials(&mut commands, text, shares, &theme);
+            } else if entry == Entry::Subject(Subject::Translation) {
+                // The books are not graded: the name alone.
+            } else if let Entry::Subject(subject) = entry {
                 let sections = crate::lessons::subject_sections(&progress, subject, &grid.0, &layout.0, &hanzi);
                 let points = crate::lessons::points(&sections);
                 commands.spawn((
@@ -332,6 +585,24 @@ fn fill_home(
                     ChildOf(text),
                 ));
                 let shares = std::array::from_fn(|tier| if points.lessons == 0 { 0.0 } else { points.tiers[tier] as f32 / points.lessons as f32 });
+                spawn_vials(&mut commands, text, shares, &theme);
+            }
+            if entry == Entry::Guitar {
+                // The stars of the drills of the instrument, a grade per count of stars.
+                let catalog = guitar_settings.catalog();
+                let record = guitar_progress.get(&guitar_settings.instrument().key()).cloned().unwrap_or_default();
+                let (mut total, mut earned, mut tiers) = (0usize, 0u32, [0usize; 3]);
+                for exercise in catalog.exercises() {
+                    total += 1;
+                    let stars = record.exercises.get(&exercise.key).map_or(0, |r| r.stars());
+                    earned += stars as u32;
+                    if stars > 0 {
+                        tiers[stars as usize - 1] += 1;
+                    }
+                }
+                let line = format!("{} drills, {earned}/{} stars earned, {}.", total, total * 3, guitar_settings.instrument.name().to_lowercase());
+                commands.spawn((Text::new(line), font(false, 15.0), TextColor(theme.color(&feathers_tokens::TEXT_DIM)), Pickable::IGNORE, ChildOf(text)));
+                let shares = std::array::from_fn(|tier| if total == 0 { 0.0 } else { tiers[tier] as f32 / total as f32 });
                 spawn_vials(&mut commands, text, shares, &theme);
             }
             if let Entry::Survivor(kind) = entry {
@@ -456,5 +727,14 @@ mod tests {
         assert_eq!((progress.mode, progress.words_of), (ExerciseMode::Velocity, None));
         enter(&mut progress, Subject::Penmanship);
         assert_eq!(progress.mode, ExerciseMode::Penmanship);
+        enter(&mut progress, Subject::Translation);
+        assert_eq!(progress.mode, ExerciseMode::Book);
+        progress.translation_mode = ExerciseMode::Sentences;
+        enter(&mut progress, Subject::Translation);
+        assert_eq!(progress.mode, ExerciseMode::Sentences);
+        // A book left as the touch typing's exercise before the translation had its card.
+        progress.typing_mode = ExerciseMode::Book;
+        enter(&mut progress, Subject::Typing);
+        assert_eq!(progress.mode, ExerciseMode::Basic);
     }
 }

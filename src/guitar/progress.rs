@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::storage::now_unix_seconds;
+use crate::guitar::storage::now_unix_seconds;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -21,7 +21,7 @@ pub struct DrillRecord {
     pub last_notes_per_minute: f32,
     pub last_played: u64,
     /// The tempo of the metronome for the next round, 0 before the first round in time; see
-    /// [`crate::tempo`].
+    /// [`crate::guitar::tempo`].
     pub bpm: u32,
     /// The tempo to reach, set by the player; 0 is the default.
     pub target_bpm: u32,
@@ -32,14 +32,17 @@ pub struct DrillRecord {
     /// The fastest clean round.
     pub best_bpm: u32,
     /// The notes per minute of the fastest clean round (the tempo times the notes per beat), for
-    /// the tier of [`crate::tempo::Tier`].
+    /// the tier of [`crate::guitar::tempo::Tier`].
     pub best_clean_npm: u32,
+    /// The difficulty of the last round, see [`crate::difficulty`]: the stars and the tiers are
+    /// judged at it.
+    pub difficulty: crate::difficulty::Difficulty,
 }
 
 impl DrillRecord {
-    /// 0 to 3 stars, by the best accuracy, see [`crate::exercises::STAR_ACCURACY`].
+    /// 0 to 3 stars, by the best accuracy, see [`crate::guitar::exercises::STAR_ACCURACY`].
     pub fn stars(&self) -> u8 {
-        if self.plays == 0 { 0 } else { crate::exercises::stars(self.best_accuracy) }
+        if self.plays == 0 { 0 } else { crate::guitar::exercises::stars_at(self.best_accuracy, self.difficulty) }
     }
 }
 
@@ -87,11 +90,11 @@ pub struct InstrumentProgress {
     /// The finger drills of version 0.2 by number, moved to `exercises` on load.
     #[serde(skip_serializing)]
     pub drills: BTreeMap<usize, DrillRecord>,
-    /// By the key of the exercise, see [`crate::exercises`].
+    /// By the key of the exercise, see [`crate::guitar::exercises`].
     pub exercises: BTreeMap<String, DrillRecord>,
     /// The exercises opened at random.
     pub unlocked: BTreeSet<String>,
-    /// The notes cleared in the learning order of [`crate::music::learning_order`].
+    /// The notes cleared in the learning order of [`crate::guitar::music::learning_order`].
     pub learned: usize,
     /// "Learn notes": reading a note and playing it, by the full name of the sounding note.
     pub reading: BTreeMap<String, NoteStats>,
@@ -115,7 +118,7 @@ impl InstrumentProgress {
     /// each other are one drill now, the best of them is kept.
     fn migrate(&mut self) {
         for (id, record) in std::mem::take(&mut self.drills) {
-            let Some(key) = crate::exercises::legacy_finger_key(id) else { continue };
+            let Some(key) = crate::guitar::exercises::legacy_finger_key(id) else { continue };
             let kept = self.exercises.entry(key).or_default();
             if (record.best_accuracy, record.plays) > (kept.best_accuracy, kept.plays) {
                 let plays = kept.plays + record.plays;
@@ -132,10 +135,10 @@ impl InstrumentProgress {
 pub struct Progress {
     pub instruments: BTreeMap<String, InstrumentProgress>,
     /// The practice of each day since the UNIX epoch, every instrument together, see
-    /// [`crate::practice`].
-    pub days: BTreeMap<u64, crate::practice::Day>,
+    /// [`crate::guitar::practice`].
+    pub days: BTreeMap<u64, crate::guitar::practice::Day>,
     /// The rounds of the drills, the oldest first.
-    pub sessions: Vec<crate::practice::Session>,
+    pub sessions: Vec<crate::guitar::practice::Session>,
 }
 
 impl Progress {
@@ -148,13 +151,13 @@ impl Progress {
     }
 
     pub fn load() -> Self {
-        let mut progress: Progress = crate::storage::load("progress").unwrap_or_default();
+        let mut progress: Progress = crate::guitar::storage::load("progress").unwrap_or_default();
         progress.instruments.values_mut().for_each(InstrumentProgress::migrate);
         progress
     }
 
     pub fn save(&self) {
-        crate::storage::save("progress", self);
+        crate::guitar::storage::save("progress", self);
     }
 }
 
@@ -178,11 +181,12 @@ mod tests {
     fn round_trip() {
         let mut p = Progress::default();
         p.of("guitar-6").reading.entry("F#3".into()).or_default().record(true, 1.0, false);
-        p.of("guitar-6").exercises.insert("fingers/0/1-2-3-4".into(), DrillRecord { plays: 1, best_accuracy: 0.9, ..default() });
+        p.of("guitar-6").exercises.insert("fingers/0/1-2-3-4".into(), DrillRecord { plays: 1, best_accuracy: 0.93, ..default() });
         let json = serde_json::to_string(&p).unwrap();
         let back: Progress = serde_json::from_str(&json).unwrap();
         assert_eq!(back, p);
         assert!(back.get("guitar-6").unwrap().done("fingers/0/1-2-3-4"));
+        // 93%: Great, two stars, as the grades of the typing (Good from 80%, Great from 92%).
         assert_eq!(back.get("guitar-6").unwrap().total_stars(), 2);
     }
 

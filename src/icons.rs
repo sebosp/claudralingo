@@ -44,10 +44,20 @@ pub enum Icon {
     Pause,
     /// The hollow arrow up of the shift key: the advice of the auto shift.
     Shift,
+    /// A keyboard under a chevron down: fold the keyboard away.
+    KeyboardDown,
+    /// A keyboard under a chevron up: bring the keyboard back.
+    KeyboardUp,
+    /// An open book: the translation of the books.
+    Book,
+    /// Three dots joined to three others across: the game of Match.
+    Match,
+    /// A metronome, its case and its pendulum: the tempo section of a guitar drill.
+    Metronome,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 13] = [
+    pub const ALL: [Icon; 18] = [
         Icon::Restart,
         Icon::Lessons,
         Icon::Stats,
@@ -61,6 +71,11 @@ impl Icon {
         Icon::Forward,
         Icon::Pause,
         Icon::Shift,
+        Icon::KeyboardDown,
+        Icon::KeyboardUp,
+        Icon::Book,
+        Icon::Match,
+        Icon::Metronome,
     ];
 }
 
@@ -140,6 +155,66 @@ fn draw(icon: Icon) -> Pixmap {
     let stroke = Stroke { width: 6.0, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
     let ts = Transform::identity();
     match icon {
+        Icon::Metronome => {
+            // The case, narrow at the top, its pendulum leaning from the base, the weight on it.
+            let mut pb = PathBuilder::new();
+            pb.move_to(25.0, 8.0);
+            pb.line_to(39.0, 8.0);
+            pb.line_to(51.0, 56.0);
+            pb.line_to(13.0, 56.0);
+            pb.close();
+            pb.move_to(32.0, 47.0);
+            pb.line_to(45.0, 17.0);
+            pb.move_to(18.0, 47.0);
+            pb.line_to(46.0, 47.0);
+            if let Some(path) = pb.finish() {
+                pixmap.stroke_path(&path, &paint, &Stroke { width: 4.5, ..stroke.clone() }, ts, None);
+            }
+            if let Some(path) = PathBuilder::from_circle(39.5, 29.5, 4.5) {
+                pixmap.fill_path(&path, &paint, FillRule::Winding, ts, None);
+            }
+        }
+        Icon::Book => {
+            // Two pages open from the spine, their top edges curving down to it, a line of
+            // text on each.
+            let mut pb = PathBuilder::new();
+            for side in [-1.0f32, 1.0] {
+                let x = |dx: f32| 32.0 + side * dx;
+                pb.move_to(x(0.0), 20.0);
+                pb.quad_to(x(12.0), 12.0, x(26.0), 14.0);
+                pb.line_to(x(26.0), 48.0);
+                pb.quad_to(x(12.0), 46.0, x(0.0), 54.0);
+                pb.move_to(x(7.0), 27.0);
+                pb.line_to(x(19.0), 24.0);
+                pb.move_to(x(7.0), 36.0);
+                pb.line_to(x(19.0), 33.0);
+            }
+            pb.move_to(32.0, 20.0);
+            pb.line_to(32.0, 54.0);
+            if let Some(path) = pb.finish() {
+                pixmap.stroke_path(&path, &paint, &Stroke { width: 4.0, ..stroke.clone() }, ts, None);
+            }
+        }
+        Icon::Match => {
+            // A column of three dots on each side, each joined to its pair across.
+            let rows = [14.0, 32.0, 50.0];
+            let mut pb = PathBuilder::new();
+            for (from, to) in [(0, 1), (1, 2), (2, 0)] {
+                pb.move_to(14.0, rows[from]);
+                pb.line_to(50.0, rows[to]);
+            }
+            if let Some(path) = pb.finish() {
+                pixmap.stroke_path(&path, &paint, &Stroke { width: 4.0, ..stroke.clone() }, ts, None);
+            }
+            let mut pb = PathBuilder::new();
+            for y in rows {
+                pb.push_circle(10.0, y, 6.0);
+                pb.push_circle(54.0, y, 6.0);
+            }
+            if let Some(path) = pb.finish() {
+                pixmap.fill_path(&path, &paint, FillRule::Winding, ts, None);
+            }
+        }
         Icon::Restart => {
             // An open ring, the arrow head at its end.
             let (cx, cy, r) = (32.0, 33.0, 19.0);
@@ -337,6 +412,24 @@ fn draw(icon: Icon) -> Pixmap {
             pb.line_to(22.0, 33.0);
             pb.line_to(9.0, 33.0);
             pb.close();
+            if let Some(path) = pb.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, ts, None);
+            }
+        }
+        Icon::KeyboardDown | Icon::KeyboardUp => {
+            // The chevron above, the case of a keyboard with its space bar below.
+            let mut pb = PathBuilder::new();
+            let (tip, ends) = if icon == Icon::KeyboardDown { (25.0, 11.0) } else { (9.0, 23.0) };
+            pb.move_to(17.0, ends);
+            pb.line_to(32.0, tip);
+            pb.line_to(47.0, ends);
+            pb.move_to(9.0, 34.0);
+            pb.line_to(55.0, 34.0);
+            pb.line_to(55.0, 54.0);
+            pb.line_to(9.0, 54.0);
+            pb.close();
+            pb.move_to(23.0, 45.0);
+            pb.line_to(41.0, 45.0);
             if let Some(path) = pb.finish() {
                 pixmap.stroke_path(&path, &paint, &stroke, ts, None);
             }

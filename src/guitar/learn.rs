@@ -6,8 +6,8 @@
 //! of the learning order comes. The reviews prefer the notes with mistakes and slow answers.
 use std::collections::BTreeMap;
 
-use crate::music::Spelled;
-use crate::progress::NoteStats;
+use crate::guitar::music::Spelled;
+use crate::guitar::progress::NoteStats;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Question {
@@ -91,7 +91,14 @@ impl Scheduler {
     }
 
     /// A learned note, weighted by its mistakes and its slow answers, not `avoid` when possible.
+    /// While a note is new, the note learned just before it comes in about half of the reviews,
+    /// so that it stays (AGENTS.md: the new items with the ones just learned).
     fn review(&self, stats: &BTreeMap<String, NoteStats>, rng: &mut fastrand::Rng, avoid: Option<usize>) -> usize {
+        const RECENT: f32 = 0.55;
+        let recent = self.learned.checked_sub(1);
+        if self.new_note().is_some() && self.learned >= 2 && recent != avoid && rng.f32() < RECENT {
+            return self.learned - 1;
+        }
         let pool: Vec<usize> = (0..self.learned).filter(|&i| Some(i) != avoid || self.learned == 1).collect();
         if pool.is_empty() {
             return self.new_note().unwrap_or(0);
@@ -147,7 +154,7 @@ pub fn pick_find(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::music::{Instrument, InstrumentKind, TuningPreset, learning_order};
+    use crate::guitar::music::{Instrument, InstrumentKind, TuningPreset, learning_order};
 
     fn order() -> Vec<Spelled> {
         learning_order(&Instrument::new(InstrumentKind::Guitar, 6, TuningPreset::Standard, 12), false)
@@ -197,5 +204,16 @@ mod tests {
         assert!(counts[2] > counts[0] * 2, "{counts:?}");
         let found = pick_find(&order, 0, 3, Some(0), &stats, &mut rng);
         assert!(found == 1 || found == 2);
+    }
+
+    #[test]
+    fn the_note_learned_just_before_comes_back_most() {
+        let mut rng = fastrand::Rng::with_seed(3);
+        let s = Scheduler::new(order(), 4, 3);
+        let mut counts = [0; 4];
+        for _ in 0..400 {
+            counts[s.review(&BTreeMap::new(), &mut rng, None)] += 1;
+        }
+        assert!(counts[3] > 180 && counts[0] > 15, "{counts:?}");
     }
 }

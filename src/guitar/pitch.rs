@@ -150,7 +150,7 @@ impl NoteTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::music::{hz_to_midi, midi_to_hz};
+    use crate::guitar::music::{hz_to_midi, midi_to_hz};
 
     /// A plucked string: a fundamental and decaying harmonics.
     fn pluck(hz: f32, rate: f32, len: usize) -> Vec<f32> {

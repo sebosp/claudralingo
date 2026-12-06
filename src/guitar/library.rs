@@ -9,8 +9,8 @@ use base64::engine::general_purpose::STANDARD;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::song::{self, SongData};
-use crate::ui::Screen;
+use crate::guitar::song::{self, SongData};
+use crate::guitar::ui::Screen;
 
 /// A song as saved in the index.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,11 +50,11 @@ pub fn id_of(bytes: &[u8]) -> String {
 
 impl Library {
     fn load() -> Self {
-        let index: Vec<SavedSong> = crate::storage::load("songs").unwrap_or_default();
+        let index: Vec<SavedSong> = crate::guitar::storage::load("songs").unwrap_or_default();
         let songs = index
             .into_iter()
             .filter_map(|saved| {
-                let text: String = crate::storage::load(&format!("song-{}", saved.id))?;
+                let text: String = crate::guitar::storage::load(&format!("song-{}", saved.id))?;
                 let bytes = STANDARD.decode(text).ok()?;
                 let data = song::read(&saved.file_name, &bytes).ok()?;
                 Some(LibrarySong { saved, data })
@@ -65,11 +65,11 @@ impl Library {
 
     fn save_index(&self) {
         let index: Vec<&SavedSong> = self.songs.iter().map(|s| &s.saved).collect();
-        crate::storage::save("songs", &index);
+        crate::guitar::storage::save("songs", &index);
     }
 
     /// A file read and saved, the track for the instrument chosen.
-    pub fn import(&mut self, file_name: &str, bytes: &[u8], kind: crate::music::InstrumentKind) {
+    pub fn import(&mut self, file_name: &str, bytes: &[u8], kind: crate::guitar::music::InstrumentKind) {
         let id = id_of(bytes);
         if self.songs.iter().any(|s| s.saved.id == id) {
             self.notice = format!("{file_name} is already in your songs.");
@@ -78,7 +78,7 @@ impl Library {
         match song::read(file_name, bytes) {
             Ok(data) if data.tracks.is_empty() => self.notice = format!("{file_name} has no track of strings to play."),
             Ok(data) => {
-                crate::storage::save(&format!("song-{id}"), &STANDARD.encode(bytes));
+                crate::guitar::storage::save(&format!("song-{id}"), &STANDARD.encode(bytes));
                 let track = data.track_for(kind);
                 self.notice = format!("Added {}.", data.title);
                 self.songs.push(LibrarySong { saved: SavedSong { id, file_name: file_name.to_string(), track }, data });
@@ -90,7 +90,7 @@ impl Library {
 
     pub fn remove(&mut self, id: &str) {
         self.songs.retain(|s| s.saved.id != id);
-        crate::storage::remove(&format!("song-{id}"));
+        crate::guitar::storage::remove(&format!("song-{id}"));
         self.save_index();
     }
 
@@ -136,7 +136,7 @@ impl Plugin for LibraryPlugin {
 fn import(
     mut incoming: ResMut<Incoming>,
     mut library: ResMut<Library>,
-    settings: Res<crate::settings::Settings>,
+    settings: Res<crate::guitar::settings::Settings>,
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
 ) {
@@ -169,9 +169,10 @@ fn dropped(mut drops: MessageReader<bevy::window::FileDragAndDrop>, mut incoming
 fn read_folder(mut incoming: ResMut<Incoming>, library: Res<Library>) {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let Some(folder) = crate::storage::songs_folder() else { return };
+        let Some(folder) = crate::guitar::storage::songs_folder() else { return };
         let _ = std::fs::create_dir_all(&folder);
-        let Ok(entries) = std::fs::read_dir(&folder) else { return };
+        let old = crate::guitar::storage::old_songs_folder().filter(|old| *old != folder);
+        let entries = [Some(folder), old].into_iter().flatten().filter_map(|folder| std::fs::read_dir(folder).ok()).flatten();
         for entry in entries.flatten() {
             let path = entry.path();
             let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();

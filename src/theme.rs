@@ -62,6 +62,8 @@ pub mod tokens {
     pub const CHAR_WRONG_BG: ThemeToken = ThemeToken::new_static("claudralingo.char.wrong.bg");
     pub const CHAR_RETOUCHED: ThemeToken = ThemeToken::new_static("claudralingo.char.retouched");
     pub const SELECTION: ThemeToken = ThemeToken::new_static("claudralingo.selection");
+    /// The marker pen behind the words marked, see `crate::vocab`: a quarter of the selection.
+    pub const MARKER: ThemeToken = ThemeToken::new_static("claudralingo.marker");
     pub const CURSOR: ThemeToken = ThemeToken::new_static("claudralingo.cursor");
     pub const SPARK_OK: ThemeToken = ThemeToken::new_static("claudralingo.spark.ok");
     /// A line typed with one slip: almost.
@@ -279,6 +281,7 @@ fn terminal_theme(t: &Terminal) -> ThemeProps {
     set(&mut props, &tokens::CHAR_WRONG_BG, red.with_alpha(0.25));
     set(&mut props, &tokens::CHAR_RETOUCHED, yellow);
     set(&mut props, &tokens::SELECTION, accent.with_alpha(0.3));
+    set(&mut props, &tokens::MARKER, accent.with_alpha(0.075));
     set(&mut props, &tokens::CURSOR, accent);
     set(&mut props, &tokens::SPARK_OK, accent);
     set(&mut props, &tokens::NEAR_MISS, hex(t.orange));
@@ -315,6 +318,7 @@ pub fn dark_theme() -> ThemeProps {
     set(&mut props, &tokens::CHAR_WRONG_BG, hex("#ff1f4c").with_alpha(0.25));
     set(&mut props, &tokens::CHAR_RETOUCHED, hex("#ffb200"));
     set(&mut props, &tokens::SELECTION, hex("#00e5ff").with_alpha(0.3));
+    set(&mut props, &tokens::MARKER, hex("#00e5ff").with_alpha(0.075));
     set(&mut props, &tokens::CURSOR, hex("#00e5ff"));
     set(&mut props, &tokens::SPARK_OK, hex("#00e5ff"));
     set(&mut props, &tokens::NEAR_MISS, hex("#ffa62b"));
@@ -404,6 +408,7 @@ pub fn light_theme() -> ThemeProps {
     set(&mut props, &tokens::CHAR_WRONG_BG, hex("#d8173f").with_alpha(0.18));
     set(&mut props, &tokens::CHAR_RETOUCHED, hex("#b87800"));
     set(&mut props, &tokens::SELECTION, hex("#0088b8").with_alpha(0.25));
+    set(&mut props, &tokens::MARKER, hex("#0088b8").with_alpha(0.0625));
     set(&mut props, &tokens::CURSOR, hex("#0088b8"));
     set(&mut props, &tokens::SPARK_OK, hex("#0088b8"));
     set(&mut props, &tokens::NEAR_MISS, hex("#c46a00"));

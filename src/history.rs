@@ -73,8 +73,7 @@ pub fn view() -> impl Scene {
     bsn! {
         Node {
             display: Display::None,
-            width: px(640),
-            max_width: percent(96),
+            width: percent(100),
             flex_direction: FlexDirection::Row,
         }
         HistoryRow

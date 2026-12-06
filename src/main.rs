@@ -17,8 +17,9 @@ fn main() {
     // The integrated GPU: a discrete one awake costs a laptop about 20 W, and nothing here needs
     // it. The setting takes the discrete one, read here as the GPU is chosen once, at the start;
     // `WGPU_POWER_PREF` goes over the setting.
+    let progress = claudralingo::progress::Progress::load();
     let power_preference = PowerPreference::from_env().unwrap_or(
-        if claudralingo::progress::Progress::load().discrete_gpu {
+        if progress.discrete_gpu {
             PowerPreference::HighPerformance
         } else {
             PowerPreference::LowPower
@@ -38,6 +39,12 @@ fn main() {
                     // The web build fills the page, see index.html.
                     canvas: Some("#claudralingo".into()),
                     fit_canvas_to_parent: true,
+                    // The setting "Start in full screen"; a browser only allows it after a click.
+                    mode: if progress.start_full_screen && !cfg!(target_arch = "wasm32") {
+                        bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Current)
+                    } else {
+                        bevy::window::WindowMode::Windowed
+                    },
                     ..default()
                 }),
                 ..default()
@@ -198,7 +205,7 @@ mod snapshot {
         let typing = std::env::var("CLAUDRALINGO_TYPE").unwrap_or_default().chars().collect();
         app.insert_resource(Snapshot { path, typing })
             .add_systems(Startup, no_vsync)
-            .add_systems(First, drop_real_keys)
+            .add_systems(First, (drop_real_keys, inject_keys).chain())
             .add_systems(Update, run.before(claudralingo::game::GameSystems));
     }
 
@@ -234,8 +241,27 @@ mod snapshot {
         }
     }
 
-    fn send(keys: &mut MessageWriter<KeyboardInput>, window: Entity, key_code: KeyCode, logical_key: Key, text: Option<String>, state: ButtonState) {
-        keys.write(KeyboardInput {
+    /// The physical key of a special key, for the widgets that read it (Tab, Enter, Space...).
+    fn code_of(special: Special) -> KeyCode {
+        match special {
+            Special::Escape => KeyCode::Escape,
+            Special::Tab => KeyCode::Tab,
+            Special::Enter => KeyCode::Enter,
+            Special::Space => KeyCode::Space,
+            Special::Backspace => KeyCode::Backspace,
+            Special::Left => KeyCode::ArrowLeft,
+            Special::Right => KeyCode::ArrowRight,
+            Special::Up => KeyCode::ArrowUp,
+            Special::Down => KeyCode::ArrowDown,
+            Special::Home => KeyCode::Home,
+            Special::End => KeyCode::End,
+            _ => UNIDENTIFIED,
+        }
+    }
+
+    /// The keys of the test, sent at the start of the next frame (see [`inject_keys`]).
+    fn send(_keys: &mut MessageWriter<KeyboardInput>, window: Entity, key_code: KeyCode, logical_key: Key, text: Option<String>, state: ButtonState) {
+        PENDING.lock().unwrap_or_else(|e| e.into_inner()).push(KeyboardInput {
             key_code,
             logical_key,
             state,
@@ -245,11 +271,27 @@ mod snapshot {
         });
     }
 
-    /// Types a character of `CLAUDRALINGO_TYPE`, `<` is backspace and a tab is the Tab key.
+    static PENDING: std::sync::Mutex<Vec<KeyboardInput>> = std::sync::Mutex::new(Vec::new());
+
+    /// After the real keys are dropped, the keys of the test go in, before the input plugins read
+    /// them: the focus, Tab and the widgets see them as real ones, and the game too.
+    fn inject_keys(mut keys: MessageWriter<KeyboardInput>) {
+        for key in PENDING.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+            keys.write(key);
+        }
+    }
+
+    /// Types a character of `CLAUDRALINGO_TYPE`, `<` is backspace, a tab is the Tab key and
+    /// `↑↓←→` the arrows.
     fn tap(keys: &mut MessageWriter<KeyboardInput>, window: Entity, c: char) {
         match c {
             '<' => press_chord(keys, window, Chord::special(Special::Backspace)),
+            '⎋' => press_chord(keys, window, Chord::special(Special::Escape)),
             '\t' => press_chord(keys, window, Chord::special(Special::Tab)),
+            '↑' => press_chord(keys, window, Chord::special(Special::Up)),
+            '↓' => press_chord(keys, window, Chord::special(Special::Down)),
+            '←' => press_chord(keys, window, Chord::special(Special::Left)),
+            '→' => press_chord(keys, window, Chord::special(Special::Right)),
             c => type_char(keys, window, c),
         }
     }
@@ -261,8 +303,13 @@ mod snapshot {
             c => Key::Character(c.to_string().into()),
         };
         let text = (c != '\n').then(|| c.to_string());
+        let code = match c {
+            '\n' => KeyCode::Enter,
+            ' ' => KeyCode::Space,
+            _ => UNIDENTIFIED,
+        };
         for state in [ButtonState::Pressed, ButtonState::Released] {
-            send(keys, window, UNIDENTIFIED, logical_key.clone(), text.clone(), state);
+            send(keys, window, code, logical_key.clone(), text.clone(), state);
         }
     }
 
@@ -285,7 +332,7 @@ mod snapshot {
             KeyName::Char(c) => type_char(keys, window, c),
             KeyName::Special(special) => {
                 for state in [ButtonState::Pressed, ButtonState::Released] {
-                    send(keys, window, UNIDENTIFIED, key_of(special), None, state);
+                    send(keys, window, code_of(special), key_of(special), None, state);
                 }
             }
         }
@@ -335,10 +382,17 @@ mod snapshot {
         if *frame == 45 {
             if let Some(tab) = std::env::var_os("CLAUDRALINGO_SETTINGS") {
                 *panel = claudralingo::ui::Panel::Settings;
-                // `CLAUDRALINGO_SETTINGS=typing` opens the tab of the touch typing.
-                if tab == "typing" {
-                    *settings_tab = claudralingo::ui::SettingsTab::Typing;
-                }
+                // `CLAUDRALINGO_SETTINGS=typing` opens the tab of the touch typing, `hanzi`,
+                // `penmanship` and `guitar` theirs.
+                use claudralingo::ui::SettingsTab;
+                *settings_tab = match tab.to_str() {
+                    Some("typing") => SettingsTab::Typing,
+                    Some("translation") => SettingsTab::Translation,
+                    Some("hanzi") => SettingsTab::Hanzi,
+                    Some("penmanship") => SettingsTab::Penmanship,
+                    Some("guitar") => SettingsTab::Guitar,
+                    _ => SettingsTab::General,
+                };
             } else if std::env::var_os("CLAUDRALINGO_LESSONS").is_some() {
                 *panel = claudralingo::ui::Panel::Lessons;
             } else if std::env::var_os("CLAUDRALINGO_STATS").is_some() {
@@ -387,7 +441,7 @@ mod snapshot {
             Some('^') => {
                 let layout = &layout.0;
                 let shown = keyboard.shown_layer().unwrap_or(0);
-                let plan = coach.target.and_then(|t| layout.plan_on(t, shown).or_else(|| layout.plan(t)));
+                let plan = coach.plan(layout, keyboard.shown_layer());
                 if let Some(plan) = plan {
                     let sticky = keyboard.sticky;
                     let unarmed = plan.mods.iter().find(|(m, _)| match m {

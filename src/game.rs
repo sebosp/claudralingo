@@ -64,7 +64,7 @@ pub struct Exercise {
     pub misses: BTreeMap<char, u32>,
     /// The notes of the summary at the end of the exercise: the keys to focus on, a session not logged.
     pub message: String,
-    /// "New record!", faster than the best time of the lesson.
+    /// "New record!", faster than the best time of the lesson, see [`record_line`].
     pub record: Option<String>,
     /// The finger drill suggested at the end, with the reason.
     pub suggestion: Option<Suggestion>,
@@ -78,6 +78,9 @@ pub struct Exercise {
     /// The words per minute, the accuracy and the fluidness against the last time of the same
     /// lesson, the differences.
     pub trend: Option<[f64; 3]>,
+    /// A part of a book in English typed in the language of the settings, its English shown
+    /// under it, see [`crate::translate::reverse_part`].
+    pub reverse: Option<crate::translate::Reverse>,
 }
 
 /// The accuracy to pass an exercise at the difficulty in play, see [`goal_at`].
@@ -98,7 +101,7 @@ fn normal_goal(mode: ExerciseMode) -> f64 {
         ExerciseMode::Adaptability => 98.0,
         ExerciseMode::Velocity => 95.0,
         ExerciseMode::Fluidness => 97.0,
-        ExerciseMode::Quotes | ExerciseMode::Affirmations | ExerciseMode::Custom => 95.0,
+        ExerciseMode::Quotes | ExerciseMode::Affirmations | ExerciseMode::Custom | ExerciseMode::Book | ExerciseMode::Words | ExerciseMode::Sentences => 95.0,
         ExerciseMode::Fingers | ExerciseMode::BounceLeft | ExerciseMode::BounceRight => crate::drills::GOAL_ACCURACY,
         ExerciseMode::Shortcuts => 100.0,
         // The strokes right on the first try, a glimpse counts as two misses.
@@ -161,9 +164,23 @@ pub struct Coach {
     pub flash: Option<(String, f64)>,
     /// The advice is about the auto shift: the badge shows the arrow of the shift key.
     pub flash_shift: bool,
+    /// The layer of a lesson of the layer course: its characters are shown there, when another
+    /// layer types them too.
+    pub layer: Option<u8>,
 }
 
 impl Coach {
+    /// How to type the next key: on the layer shown, or of the lesson, when it is there.
+    pub fn plan(&self, layout: &Layout, shown: Option<u8>) -> Option<crate::layout::Plan> {
+        let target = self.target?;
+        shown.or(self.layer).and_then(|layer| layout.plan_on(target, layer)).or_else(|| layout.plan(target))
+    }
+
+    /// The key of a character, on the layer of the lesson first.
+    pub fn key_of(&self, layout: &Layout, c: char) -> Option<usize> {
+        self.layer.and_then(|layer| layout.locate_on(c, layer)).or_else(|| layout.locate(c)).map(|l| l.key)
+    }
+
     fn reset(&mut self, now: f64) {
         self.fade = 1.0;
         self.reveal = false;
@@ -189,8 +206,23 @@ impl Coach {
 #[derive(Resource, Default, Debug, Clone, Copy)]
 pub struct Modifiers {
     pub mods: Mods,
-    /// Alt was held when the window lost the keyboard focus, an Alt+Tab.
+    /// Alt was held, or pressed a moment before, when the window lost the keyboard focus: an
+    /// Alt+Tab.
     pub alt_at_focus_loss: bool,
+    /// When Alt was last pressed. X11 sends the release of the keys held as the window loses
+    /// the focus, before the focus event: Alt looks released at the moment of an Alt+Tab.
+    pub alt_pressed_at: Option<bevy::platform::time::Instant>,
+}
+
+/// An Alt pressed this long before the focus goes away makes an Alt+Tab.
+const ALT_TAB_SECONDS: f32 = 3.0;
+
+impl Modifiers {
+    /// The focus going away now is an Alt+Tab: Alt is held, was held at the focus loss, or was
+    /// pressed a moment ago (the release X11 sends with the focus loss).
+    pub fn alt_tab(&self) -> bool {
+        self.alt_at_focus_loss || self.mods.alt || self.alt_pressed_at.is_some_and(|at| at.elapsed().as_secs_f32() < ALT_TAB_SECONDS)
+    }
 }
 
 /// A key press, with the modifiers held at that moment.
@@ -200,6 +232,8 @@ pub struct KeyPressed {
     pub typed: Option<char>,
     /// The key with its modifiers, `None` for the modifiers themselves.
     pub chord: Option<Chord>,
+    /// An arrow without modifier, held down too: the books move along the text with them.
+    pub arrow: Option<Special>,
 }
 
 /// When the last key, click or touch came, in the seconds of `Time<Real>`: the hints of the
@@ -249,6 +283,9 @@ pub struct Touched {
     pub result: TouchResult,
     /// Shakes the wrong character of the text.
     pub shake: bool,
+    /// A wrong key typed on after a miss, while the slip waits for its fix: it knocks, the bell
+    /// is for the first one.
+    pub stray: bool,
 }
 
 pub struct GamePlugin;
@@ -263,12 +300,13 @@ impl Plugin for GamePlugin {
             target: None,
             fade: 1.0,
             reveal: false,
-            fade_legends: progress.fade_legends,
+            fade_legends: true,
             layer_trainer: progress.layer_trainer,
             always_show: false,
             legend_cap: 1.0,
             flash: None,
             flash_shift: false,
+            layer: None,
             last_touch: 0.0,
         };
         app.insert_resource(exercise)
@@ -312,12 +350,13 @@ pub fn generate(grid: &KbdGrid, layout: &Layout, progress: &mut Progress) -> Exe
     let mut lesson = lesson;
     let mut char_set = char_set;
     let mut words = false;
+    let mut reverse = None;
     if mode != ExerciseMode::Basic {
         progress.words_of = None;
     }
     let text = match mode {
         // The drill; once it is passed, the real words of the lesson on their own.
-        ExerciseMode::Basic => match progress.words_of.and_then(|l| basic_words(grid, l).map(|w| (l, w))) {
+        ExerciseMode::Basic => match progress.words_of.and_then(|l| basic_words(grid, l, progress.language).map(|w| (l, w))) {
             Some((of, text)) => {
                 words = true;
                 lesson = of;
@@ -326,7 +365,9 @@ pub fn generate(grid: &KbdGrid, layout: &Layout, progress: &mut Progress) -> Exe
             }
             None => {
                 progress.words_of = None;
-                klavaro::basic::draw_lesson(&char_set)
+                let recent = if lesson > 1 { klavaro::basic::new_chars(lesson - 1, grid) } else { Vec::new() };
+                let drill = klavaro::basic::draw_mixed(&char_set, &klavaro::basic::new_chars(lesson, grid), &recent);
+                crate::drills::fit_to_stamina(&drill, layout)
             }
         },
         ExerciseMode::Layers => {
@@ -334,24 +375,26 @@ pub fn generate(grid: &KbdGrid, layout: &Layout, progress: &mut Progress) -> Exe
             let current = progress.current();
             current.layer_lesson = current.layer_lesson.clamp(1, lessons.len().max(1));
             lesson = current.layer_lesson;
-            char_set = lessons.get(lesson - 1).map(|l| l.chars.clone()).unwrap_or_default();
-            klavaro::basic::draw_lesson(&char_set)
+            let step = lessons.get(lesson - 1);
+            char_set = step.map(|l| l.chars.clone()).unwrap_or_default();
+            let (new, recent) = step.map(|l| (l.new.clone(), l.recent.clone())).unwrap_or_default();
+            crate::drills::fit_to_stamina(&klavaro::basic::draw_mixed(&char_set, &new, &recent), layout)
         }
         ExerciseMode::Review => {
             let weak = crate::course::weak_keys(progress.current(), crate::progress::now_unix_seconds(), 6);
             if weak.len() >= 2 {
                 char_set = weak;
             }
-            klavaro::basic::draw_lesson(&char_set)
+            crate::drills::fit_to_stamina(&klavaro::basic::draw_lesson(&char_set, &[]), layout)
         }
         ExerciseMode::Adaptability => {
             let accuracy = &progress.current().klavaro;
             klavaro::adaptability::draw_random_pattern(grid, accuracy, accuracy.needs_special_practice())
         }
-        ExerciseMode::Velocity => klavaro::velocity::draw_random_words(),
-        ExerciseMode::Fluidness => klavaro::fluidness::draw_random_paragraphs(),
-        ExerciseMode::Quotes => crate::quotes::draw_quotes(),
-        ExerciseMode::Affirmations => crate::quotes::draw_affirmations(),
+        ExerciseMode::Velocity => klavaro::velocity::draw_random_words(progress.language),
+        ExerciseMode::Fluidness => klavaro::fluidness::draw_random_paragraphs(progress.language),
+        ExerciseMode::Quotes => crate::quotes::draw_quotes(progress.language),
+        ExerciseMode::Affirmations => crate::quotes::draw_affirmations(progress.language),
         ExerciseMode::Custom => {
             let lines = crate::pasted::lines(&progress.pasted_text, |c| layout.locate(c).is_some());
             if lines.is_empty() {
@@ -363,6 +406,21 @@ pub fn generate(grid: &KbdGrid, layout: &Layout, progress: &mut Progress) -> Exe
                 crate::pasted::part(&lines, progress.pasted_part)
             }
         }
+        ExerciseMode::Book => match crate::books::current_part(&progress.books, &|c| layout.locate(c).is_some()) {
+            Ok((book, part)) => match crate::translate::reverse_target(progress, &book) {
+                Some(to) => {
+                    let typeable = |c: char| layout.locate(c).is_some();
+                    let next = part.next.and_then(|place| crate::books::part(&book, place, &typeable));
+                    let (text, r) = crate::translate::reverse_part(to, &part.text, next.as_ref().map(|n| n.text.as_str()), &typeable);
+                    reverse = Some(r);
+                    text
+                }
+                None => part.text,
+            },
+            Err(message) => format!("{message}{UPSYM}\n"),
+        },
+        ExerciseMode::Words => crate::vocab::draw_drill(&|c| layout.locate(c).is_some()),
+        ExerciseMode::Sentences => crate::vocab::draw_sentence(&|c| layout.locate(c).is_some()),
         ExerciseMode::Fingers => crate::drills::draw_finger_drill(layout, finger),
         ExerciseMode::BounceLeft => crate::drills::draw_bounce(layout, true),
         ExerciseMode::BounceRight => crate::drills::draw_bounce(layout, false),
@@ -390,18 +448,19 @@ pub fn generate(grid: &KbdGrid, layout: &Layout, progress: &mut Progress) -> Exe
         trend: None,
         words,
         paused: false,
+        reverse,
     }
 }
 
 /// The real words of a basic lesson: the keys learned up to it, each word with a key new in the
 /// lesson (or of the lesson, for the reviews), `None` when they make too few words.
-pub fn basic_words(grid: &KbdGrid, lesson: usize) -> Option<String> {
+pub fn basic_words(grid: &KbdGrid, lesson: usize, language: crate::language::Language) -> Option<String> {
     let char_set = klavaro::basic::lesson_char_set(lesson, grid);
     let learned = crate::course::learned_chars(grid, lesson);
     let before = crate::course::learned_chars(grid, lesson - 1);
     let new: Vec<char> = char_set.iter().copied().filter(|c| !before.contains(c)).collect();
     let focus = if new.is_empty() { &char_set } else { &new };
-    crate::course::word_lines(&learned, focus, 2)
+    crate::course::word_lines(language, &learned, focus, 2)
 }
 
 /// The most the legends show in a lesson of a grade: they fade more as the grade rises and are
@@ -542,7 +601,8 @@ const CONTINUE_AFTER: f64 = 0.6;
 /// down, do not get here.
 pub fn continues(chord: Chord, last_touch: f64, now: f64) -> bool {
     let shortcut = chord.mods.ctrl || chord.mods.alt || chord.mods.super_key;
-    let arrow = matches!(chord.key, KeyName::Special(Special::Left | Special::Right));
+    // The arrows move in a book, PgUp PgDn scroll the words marked under the results.
+    let arrow = matches!(chord.key, KeyName::Special(Special::Left | Special::Right | Special::PageUp | Special::PageDown));
     now - last_touch >= CONTINUE_AFTER && !shortcut && !arrow
 }
 
@@ -552,10 +612,17 @@ fn read_keys(
     mut focus_lost: MessageReader<KeyboardFocusLost>,
     mut modifiers: ResMut<Modifiers>,
     mut panel: ResMut<crate::ui::Panel>,
+    progress: Res<Progress>,
     mut pressed: MessageWriter<KeyPressed>,
     mut zoom: MessageWriter<crate::zoom::Zoom>,
     mut new_exercise: MessageWriter<NewExercise>,
+    mut navs: MessageWriter<crate::nav::Nav>,
+    guitar_screen: Option<Res<State<crate::guitar::ui::Screen>>>,
+    mut second_escape: ResMut<crate::home::SecondEscape>,
+    time: Res<Time<Real>>,
 ) {
+    // Enter pauses a guitar drill, it reads the key itself: not a choice of the menu.
+    let drill_open = guitar_screen.is_some_and(|s| *s.get() == crate::guitar::ui::Screen::Drill);
     for event in events.read() {
         let down = event.state == ButtonState::Pressed;
         // Ctrl+= Ctrl+- Ctrl+0 zoom, as in the browsers, the browser itself zooms on the web.
@@ -569,8 +636,17 @@ fn read_keys(
             }
             continue;
         }
-        // A game of Survivor reads the keys itself, Esc pauses it.
-        if *panel == crate::ui::Panel::Survivor {
+        // The buttons of the guitar screens: the arrows and Enter, see `crate::nav`.
+        if down
+            && *panel == crate::ui::Panel::Guitar
+            && !(drill_open && event.logical_key == Key::Enter)
+            && let Some(nav) = crate::nav::Nav::of_key(&event.logical_key, event.repeat)
+        {
+            navs.write(nav);
+            continue;
+        }
+        // A game of Survivor reads the keys itself, Esc pauses it; the guitar has its own screens.
+        if matches!(*panel, crate::ui::Panel::Survivor | crate::ui::Panel::Guitar | crate::ui::Panel::Match) {
             continue;
         }
         // F1 opens and closes the help, Esc closes the help and the settings, they take the
@@ -585,8 +661,40 @@ fn read_keys(
             new_exercise.write_default();
             continue;
         }
-        if down && open && event.logical_key == Key::Escape {
-            *panel = crate::ui::Panel::None;
+        // Esc goes up a level: from the lesson list to the main menu, from an exercise to its
+        // lesson list, but the shortcuts exercise asks for Esc itself. The other panels close
+        // to where they came from.
+        // An open menu of a select takes Esc for itself, the panel under it stays.
+        if down && event.logical_key == Key::Escape && crate::ui::MENU_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
+            continue;
+        }
+        if down && event.logical_key == Key::Escape {
+            use crate::ui::Panel;
+            match *panel {
+                Panel::Lessons => *panel = Panel::Home,
+                // The top level, nothing above it.
+                Panel::Home => {}
+                // A second Esc leaves the lesson, the first one says so: one by mistake loses nothing.
+                Panel::None if progress.mode != ExerciseMode::Shortcuts => {
+                    if second_escape.pressed(time.elapsed_secs_f64(), "leave the lesson") {
+                        *panel = Panel::Lessons;
+                    }
+                    // Not a key of the exercise.
+                    continue;
+                }
+                Panel::None => {}
+                _ => *panel = Panel::None,
+            }
+            if open || *panel != Panel::None {
+                continue;
+            }
+        }
+        // The main menu and the lesson list: the arrows move among the items, Enter opens one.
+        if down
+            && matches!(*panel, crate::ui::Panel::Home | crate::ui::Panel::Lessons)
+            && let Some(nav) = crate::nav::Nav::of_key(&event.logical_key, event.repeat)
+        {
+            navs.write(nav);
             continue;
         }
         if open {
@@ -597,6 +705,9 @@ fn read_keys(
             continue;
         }
         if let Some(modifier) = is_modifier(&event.logical_key) {
+            if down && modifier == Special::Alt {
+                modifiers.alt_pressed_at = Some(bevy::platform::time::Instant::now());
+            }
             let mods = &mut modifiers.mods;
             match modifier {
                 Special::Ctrl => mods.ctrl = down,
@@ -613,14 +724,16 @@ fn read_keys(
             continue;
         }
         let mods = modifiers.mods;
+        let plain = !(mods.ctrl || mods.alt || mods.super_key || mods.shift);
         pressed.write(KeyPressed {
             typed: typed_char(event, mods),
             chord: if event.repeat { None } else { chord(event, mods) },
+            arrow: named_key(&event.logical_key).filter(|s| plain && matches!(s, Special::Left | Special::Right | Special::Up | Special::Down)),
         });
     }
     // The releases are lost with the focus.
     if focus_lost.read().count() > 0 {
-        modifiers.alt_at_focus_loss = modifiers.mods.alt;
+        modifiers.alt_at_focus_loss = modifiers.alt_tab();
         modifiers.mods = Mods::NONE;
     }
 }
@@ -652,6 +765,8 @@ fn handle_typing(
             }
             continue;
         }
+        // Read without the frosted glass (the translation shown): the clock goes on from this key.
+        exercise.tutor.resume(now);
         if exercise.tutor.query == Query::End {
             // Any key starts the next exercise, Backspace goes back one basic lesson as in
             // Klavaro, Tab goes to the suggested drill.
@@ -671,6 +786,31 @@ fn handle_typing(
             }
             continue;
         }
+        // The books: the arrows move along the text, past what is not worth typing (code).
+        if exercise.mode == ExerciseMode::Book
+            && let Some(arrow) = key.arrow
+        {
+            let tutor = &exercise.tutor;
+            let target = match arrow {
+                Special::Right => tutor.next_word(),
+                Special::Left => tutor.previous_word(),
+                Special::Down => tutor.next_line(),
+                _ => tutor.previous_line(),
+            };
+            if exercise.tutor.move_to(target, now) == Outcome::Finished {
+                coach.last_touch = now;
+                if exercise.tutor.n_touchs == 0 {
+                    // Nothing typed: on to the next part, nothing to log.
+                    next_book_part(&mut progress, &layout.0);
+                    progress.save();
+                    new_exercise.write_default();
+                } else {
+                    finish(&mut *exercise, &mut progress, &layout.0);
+                    progress.save();
+                }
+            }
+            continue;
+        }
         let Some(c) = key.typed else {
             continue;
         };
@@ -681,6 +821,11 @@ fn handle_typing(
         let outcome = exercise.tutor.process_touch(c, now, &mut current.klavaro, &grid.0);
         let result = match outcome {
             Outcome::Correct { expected, touch_time } => {
+                // The auto shift advice goes as soon as the key is typed right.
+                if coach.flash_shift {
+                    coach.flash = None;
+                    coach.flash_shift = false;
+                }
                 if let Some(touch_time) = touch_time {
                     let stats = current.key(expected);
                     stats.hits += 1;
@@ -700,10 +845,10 @@ fn handle_typing(
                     if layout.0.auto_shift && c != expected {
                         let advice = if c == layout.0.shifted(expected) {
                             current.auto_shift_long += 1;
-                            Some(format!("Held too long: {expected} came out as {c}, tap it shorter"))
+                            Some("Too long".to_string())
                         } else if expected == layout.0.shifted(c) {
                             current.auto_shift_short += 1;
-                            Some(format!("{expected} needs the key held a moment longer, auto shift"))
+                            Some("Too short".to_string())
                         } else {
                             None
                         };
@@ -728,12 +873,13 @@ fn handle_typing(
         } else if result != TouchResult::Other {
             coach.touched(result == TouchResult::Ok, now);
         }
-        let key_of = |c: char| layout.0.locate(c).map(|l| l.key);
+        let key_of = |c: char| coach.key_of(&layout.0, c);
         touched.write(Touched {
             pressed: key_of(c),
             expected: expected.and_then(key_of),
             result,
             shake: result == TouchResult::Wrong,
+            stray: matches!(outcome, Outcome::Wrong { first: false, .. }),
         });
         // Hardcore: the first wrong key fails the exercise, it starts over, not logged.
         if hardcore_failed {
@@ -745,8 +891,39 @@ fn handle_typing(
         if outcome == Outcome::Finished {
             finish(exercise, &mut progress, &layout.0);
             progress.save();
+        } else if exercise.mode == ExerciseMode::Book
+            && result == TouchResult::Ok
+            && exercise.tutor.cursor > 0
+            && exercise.tutor.text[exercise.tutor.cursor - 1] == '\n'
+        {
+            // A new line of code: its indentation passed, as an editor would.
+            let start = exercise.tutor.next_word_from_line_start();
+            if start > exercise.tutor.cursor {
+                exercise.tutor.move_to(start, now);
+            }
         }
     }
+}
+
+/// The book goes on at the part after the one of the exercise, past the last one at its end;
+/// its share typed kept for the lessons.
+fn next_book_part(progress: &mut Progress, layout: &Layout) {
+    let typeable = |c: char| layout.locate(c).is_some();
+    if let Ok((book, part)) = crate::books::current_part(&progress.books, &typeable) {
+        let end = crate::books::BookPlace { chapter: book.chapters.len(), piece: 0 };
+        progress.books.set_place(part.next.unwrap_or(end));
+        progress.books.remember_percent(&typeable);
+    }
+}
+
+/// A record is a tenth of a WPM or more over the best: the smallest gain the line can show.
+const RECORD_MARGIN: f64 = 0.1;
+
+/// The congratulation for a new best speed of the lesson, with the new speed, the gain and when
+/// the previous best was, so that the numbers add up to the speed shown on the counter.
+fn record_line(velocity: f64, best: f64, when: &str) -> Option<String> {
+    (velocity > 0.0 && velocity - best >= RECORD_MARGIN)
+        .then(|| format!("New record! {velocity:.1} WPM, {:.1} faster than your best of {best:.1} WPM, {when}.", velocity - best))
 }
 
 /// The most missed characters of an exercise: they blink red on the keyboard, no need to name them.
@@ -811,6 +988,10 @@ fn finish(exercise: &mut Exercise, progress: &mut Progress, layout: &Layout) {
         // The next part comes with the next exercise, the last one goes back to the first.
         progress.pasted_part += 1;
     }
+    if mode == ExerciseMode::Book {
+        // On with the reading, passed or not.
+        next_book_part(progress, layout);
+    }
     exercise.suggestion = suggest(exercise, progress, layout);
     if exercise.words {
         // Done with the words, passed or not: on with the lesson the drill opened. Not logged
@@ -849,16 +1030,12 @@ fn finish(exercise: &mut Exercise, progress: &mut Progress, layout: &Layout) {
             exercise.trend =
                 Some([results.velocity - last.velocity, results.accuracy - last.accuracy, results.fluidness - last.fluidness]);
         }
-        if let Some(best) = same.iter().max_by(|a, b| a.velocity.total_cmp(&b.velocity))
-            && results.velocity > best.velocity
-            && results.velocity > 0.0
-        {
-            exercise.record = Some(format!(
-                "New record! {:.1} WPM faster than your best of {:.1} WPM, {}.",
-                results.velocity - best.velocity,
+        if let Some(best) = same.iter().max_by(|a, b| a.velocity.total_cmp(&b.velocity)) {
+            exercise.record = record_line(
+                results.velocity,
                 best.velocity,
-                crate::stats::relative_date(best.finished_at, now_unix_seconds()),
-            ));
+                &crate::stats::relative_date(best.finished_at, now_unix_seconds()),
+            );
         }
     }
     if mode == ExerciseMode::Basic && results.accuracy >= goal(mode) {
@@ -881,6 +1058,16 @@ fn finish(exercise: &mut Exercise, progress: &mut Progress, layout: &Layout) {
     {
         current.finger = next;
     }
+    // An exercise of the sections Fluency and Dexterity passed: Enter goes on with the next one.
+    if results.accuracy >= goal(mode)
+        && let Some(i) = crate::lessons::EXERCISES.iter().position(|m| *m == mode)
+        && let Some(next) = crate::lessons::EXERCISES.get(i + 1)
+        // Not into the shortcuts: their screen would replace the results at once.
+        && next.is_typing()
+    {
+        progress.mode = *next;
+    }
+    let current = progress.current();
     let may_log = mode != ExerciseMode::Fluidness || results.n_touchs >= klavaro::tutor::MIN_CHARS_TO_LOG;
     if may_log {
         current.sessions.push(Session {
@@ -899,10 +1086,17 @@ fn finish(exercise: &mut Exercise, progress: &mut Progress, layout: &Layout) {
 
 /// No key for [`PAUSE_AFTER`] in the middle of a typing exercise: it pauses from the last key,
 /// the wait counts neither in the time nor in the words per minute.
+///
+/// With the translation shown the text and its English stay in view as long as the reader wants:
+/// only the clock stops, no frosted glass, and the next key goes on typing (see `handle_typing`).
 fn pause_when_idle(mut exercise: ResMut<Exercise>, coach: Res<Coach>, progress: Res<Progress>, panel: Res<crate::ui::Panel>, time: Res<Time<Real>>) {
     let typing = progress.mode.is_typing() && exercise.tutor.query == Query::ProcessTouches;
     let idle = time.elapsed_secs_f64() - coach.last_touch;
-    if typing && !exercise.paused && (idle >= PAUSE_AFTER || *panel != crate::ui::Panel::None) {
+    let reading = (crate::translate::wanted(&progress).is_some() || matches!(progress.mode, ExerciseMode::Words | ExerciseMode::Sentences)) && *panel == crate::ui::Panel::None;
+    if typing && !exercise.paused && reading && idle >= PAUSE_AFTER {
+        // Through `bypass`: a change of the exercise would build its text again every frame.
+        exercise.bypass_change_detection().tutor.pause(coach.last_touch);
+    } else if typing && !exercise.paused && (idle >= PAUSE_AFTER || *panel != crate::ui::Panel::None) {
         exercise.tutor.pause(coach.last_touch);
         exercise.paused = true;
     }
@@ -914,8 +1108,17 @@ fn update_coach(
     exercise: Res<Exercise>,
     drill: Res<crate::shortcuts::Drill>,
     progress: Res<Progress>,
+    layout: Res<ActiveLayout>,
     time: Res<Time<Real>>,
 ) {
+    if exercise.is_changed() || layout.is_changed() {
+        let layer = (exercise.mode == ExerciseMode::Layers)
+            .then(|| crate::course::layer_lessons(&layout.0).get(exercise.lesson.saturating_sub(1)).and_then(|l| l.layer))
+            .flatten();
+        if coach.layer != layer {
+            coach.layer = layer;
+        }
+    }
     let target = if progress.mode.is_typing() {
         exercise.tutor.expected().map(Target::Char)
     } else {
@@ -935,12 +1138,8 @@ fn update_coach(
     if coach.always_show != always_show {
         coach.always_show = always_show;
     }
-    if coach.fade_legends != progress.fade_legends || coach.layer_trainer != progress.layer_trainer {
-        coach.fade_legends = progress.fade_legends;
+    if coach.layer_trainer != progress.layer_trainer {
         coach.layer_trainer = progress.layer_trainer;
-        if !coach.fade_legends {
-            coach.fade = 1.0;
-        }
     }
 }
 
@@ -993,6 +1192,18 @@ mod tests {
     }
 
     #[test]
+    fn a_record_shows_the_new_speed_and_a_visible_gain() {
+        assert_eq!(
+            record_line(19.0, 18.8, "14 mins ago"),
+            Some("New record! 19.0 WPM, 0.2 faster than your best of 18.8 WPM, 14 mins ago.".to_string())
+        );
+        // Beating the best by a hundredth would read "0.0 faster": not a record.
+        assert_eq!(record_line(18.84, 18.8, "14 mins ago"), None);
+        assert_eq!(record_line(18.8, 18.8, "14 mins ago"), None);
+        assert_eq!(record_line(0.0, 0.0, "now"), None);
+    }
+
+    #[test]
     fn the_reveal_waits_longer_on_each_row_then_only_for_new_keys() {
         let text = "fj\nfj\nfj\nfjk\n";
         assert_eq!(stuck_seconds(ExerciseMode::Basic, &at(text, 0)), Some(STUCK_SECONDS));
@@ -1037,6 +1248,7 @@ mod tests {
         assert!(!continues(Chord::new(alt, KeyName::Special(Special::Tab)), last, now));
         assert!(!continues(Chord::special(Special::Left), last, now));
         assert!(!continues(Chord::special(Special::Right), last, now));
+        assert!(!continues(Chord::special(Special::PageDown), last, now));
     }
 
     #[test]
@@ -1072,13 +1284,13 @@ mod tests {
         let layout = progress.layout.build();
         let grid = layout.klavaro_grid();
         // The first lesson whose keys make enough real words.
-        let lesson = (1..=N_BASIC_LESSONS).find(|l| basic_words(&grid, *l).is_some()).expect("a lesson with words");
+        let lesson = (1..=N_BASIC_LESSONS).find(|l| basic_words(&grid, *l, crate::language::Language::English).is_some()).expect("a lesson with words");
         progress.current().basic_lesson = lesson;
         progress.current().basic_unlocked = lesson;
         // The drill alone, no words in it.
         let mut drill = generate(&grid, &layout, &mut progress);
         assert!(!drill.words);
-        let words = basic_words(&grid, lesson).unwrap();
+        let words = basic_words(&grid, lesson, crate::language::Language::English).unwrap();
         assert!(!drill.tutor.text.iter().collect::<String>().contains(words.trim()));
         type_exercise(&mut drill, &mut progress, &grid, 0);
         finish(&mut drill, &mut progress, &layout);

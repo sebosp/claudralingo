@@ -414,7 +414,7 @@ pub fn handle_shortcuts(
         if drill.current().map(|t| t.kind) != Some(TaskKind::AltTab) {
             continue;
         }
-        if !event.focused && (modifiers.alt_at_focus_loss || modifiers.mods.alt) {
+        if !event.focused && modifiers.alt_tab() {
             drill.away_since = Some(now);
         } else if event.focused
             && let Some(since) = drill.away_since.take()
@@ -426,7 +426,7 @@ pub fn handle_shortcuts(
             current.alt_tab_best = Some(current.alt_tab_best.map_or(seconds, |best| best.min(seconds)));
             record_hit(&mut progress, &mut drill, &expected, seconds);
             coach.touched(true, now);
-            touched.write(Touched { pressed: None, expected: key_of(expected), result: TouchResult::Ok, shake: false });
+            touched.write(Touched { pressed: None, expected: key_of(expected), result: TouchResult::Ok, shake: false, stray: false });
             drill.advance(now);
         }
     }
@@ -475,6 +475,7 @@ pub fn handle_shortcuts(
             expected: key_of(expected),
             result: if ok { TouchResult::Ok } else { TouchResult::Wrong },
             shake: false,
+            stray: false,
         });
         if drill.finished.is_some() {
             finish(&mut drill, &mut progress);

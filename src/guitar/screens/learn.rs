@@ -6,15 +6,15 @@
 //! staff, the name, the places on the fretboard.
 use bevy::prelude::*;
 
-use crate::audio::NoteHeard;
-use crate::fretboard::{FretTapped, Mark, MarksLayer, set_marks, spawn_fretboard};
-use crate::learn::{Question, Scheduler};
-use crate::music::{Clef, Instrument, Position, Spelled, learning_order, midi_name, staff_hint};
-use crate::progress::Progress;
-use crate::screens::Expected;
-use crate::settings::Settings;
-use crate::staff::{Letters, StaffDrawing, StaffView, draw_staff, spawn_staff};
-use crate::ui::{Fonts, Screen, colors, label, screen_root, spawn_top_bar};
+use crate::guitar::audio::NoteHeard;
+use crate::guitar::fretboard::{FretTapped, Mark, MarksLayer, set_marks, spawn_fretboard};
+use crate::guitar::learn::{Question, Scheduler};
+use crate::guitar::music::{Clef, Instrument, Position, Spelled, learning_order, midi_name, staff_hint};
+use crate::guitar::progress::Progress;
+use crate::guitar::screens::Expected;
+use crate::guitar::settings::Settings;
+use crate::guitar::staff::{Letters, StaffDrawing, StaffView, draw_staff, spawn_staff};
+use crate::guitar::ui::{Fonts, Screen, colors, label, screen_root, spawn_top_bar};
 
 pub struct LearnPlugin;
 
@@ -54,6 +54,30 @@ struct Learn {
     message: String,
     message_color: Color,
     dirty: bool,
+    /// The notes heard by the microphone are not answers until then: the note just played on
+    /// the speaker is not taken for the player's.
+    deaf_until: f32,
+    /// The new note shown was played.
+    sounded: bool,
+    /// The notes played, by MIDI number.
+    sounds: std::collections::HashMap<i32, Handle<AudioSource>>,
+}
+
+/// Seconds the microphone does not answer after a note played on the speaker.
+const DEAF_SECONDS: f32 = 1.8;
+
+/// Plays a note on the speaker, its pitch: `D2` sounds as D2. Not with the setting Mute.
+fn play_note(learn: &mut Learn, midi: i32, now: f32, settings: &Settings, commands: &mut Commands, sources: &mut Assets<AudioSource>) {
+    if settings.mute {
+        return;
+    }
+    let handle = learn
+        .sounds
+        .entry(midi)
+        .or_insert_with(|| sources.add(AudioSource { bytes: std::sync::Arc::from(crate::sounds::plucked_note(midi)) }))
+        .clone();
+    commands.spawn((AudioPlayer(handle), PlaybackSettings::DESPAWN));
+    learn.deaf_until = now + DEAF_SECONDS;
 }
 
 impl Learn {
@@ -120,6 +144,9 @@ fn spawn(mut commands: Commands, fonts: Res<Fonts>, settings: Res<Settings>, pro
         message: String::new(),
         message_color: colors::text(),
         dirty: true,
+        deaf_until: 0.0,
+        sounded: false,
+        sounds: Default::default(),
     });
     commands.spawn(screen_root(Screen::Learn)).with_children(|root| {
         spawn_top_bar(root, "Learn notes", Screen::Learn, fonts);
@@ -155,19 +182,28 @@ fn spawn(mut commands: Commands, fonts: Res<Fonts>, settings: Res<Settings>, pro
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn answer(
     mut learn: ResMut<Learn>,
     mut heard: MessageReader<NoteHeard>,
     mut tapped: MessageReader<FretTapped>,
     time: Res<Time>,
     mut progress: ResMut<Progress>,
+    settings: Res<Settings>,
+    mut commands: Commands,
+    mut sources: ResMut<Assets<AudioSource>>,
 ) {
-    let mut answers: Vec<(i32, Option<Position>)> = heard.read().map(|n| (n.midi, None)).collect();
+    let now = time.elapsed_secs();
+    let deaf = now < learn.deaf_until;
+    let mut answers: Vec<(i32, Option<Position>)> = heard.read().filter(|_| !deaf).map(|n| (n.midi, None)).collect();
     answers.extend(tapped.read().map(|t| (learn.instrument.midi_at(t.0), Some(t.0))));
     if learn.phase != Phase::Asking {
         return;
     }
-    let now = time.elapsed_secs();
+    // A note tapped on the fretboard sounds, a wrong one too: the ear learns the difference.
+    if let Some(&(midi, Some(_))) = answers.first() {
+        play_note(&mut learn, midi, now, &settings, &mut commands, &mut sources);
+    }
     let key = learn.instrument.key();
     for (midi, tap) in answers {
         let note = learn.note();
@@ -215,12 +251,23 @@ fn answer(
                 progress.save();
             }
         }
+        // The right note played on the instrument sounds again from the speaker.
+        if tap.is_none() {
+            play_note(&mut learn, midi, now, &settings, &mut commands, &mut sources);
+        }
         learn.phase = Phase::Showing { until: now + 1.3 };
         break;
     }
 }
 
-fn timers(mut learn: ResMut<Learn>, time: Res<Time>, settings: Res<Settings>, progress: Res<Progress>) {
+fn timers(
+    mut learn: ResMut<Learn>,
+    time: Res<Time>,
+    settings: Res<Settings>,
+    progress: Res<Progress>,
+    mut commands: Commands,
+    mut sources: ResMut<Assets<AudioSource>>,
+) {
     let now = time.elapsed_secs();
     match learn.phase {
         Phase::Showing { until } if now >= until => {
@@ -236,6 +283,14 @@ fn timers(mut learn: ResMut<Learn>, time: Res<Time>, settings: Res<Settings>, pr
             learn.misses = 0;
             learn.message.clear();
             learn.dirty = true;
+            learn.sounded = false;
+        }
+        // A new note is heard as it is shown, the first one of the screen too; the questions
+        // are read, not heard.
+        Phase::Asking if matches!(learn.question, Question::Introduce(_)) && !learn.sounded => {
+            learn.sounded = true;
+            let midi = learn.note().midi();
+            play_note(&mut learn, midi, now, &settings, &mut commands, &mut sources);
         }
         Phase::Asking if matches!(learn.question, Question::Ask(_)) => {
             let waited = now - learn.asked_at;
@@ -292,7 +347,7 @@ fn render(
             }));
         }
         for &tap in &learn.wrong_taps {
-            let name = Spelled::from_midi(learn.instrument.midi_at(tap), note.accidental == crate::music::Accidental::Flat).name();
+            let name = Spelled::from_midi(learn.instrument.midi_at(tap), note.accidental == crate::guitar::music::Accidental::Flat).name();
             marks.push(Mark::new(tap, name, colors::bad()));
         }
         set_marks(&mut commands, layer, &marks, &fonts);

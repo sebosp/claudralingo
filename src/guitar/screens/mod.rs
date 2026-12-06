@@ -16,7 +16,7 @@ pub mod stats;
 #[derive(Resource, Default, Debug, Clone, Copy)]
 pub struct Expected {
     pub midi: Option<i32>,
-    pub position: Option<crate::music::Position>,
+    pub position: Option<crate::guitar::music::Position>,
 }
 
 pub struct ScreensPlugin;

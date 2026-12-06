@@ -2,7 +2,7 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::music::{Instrument, InstrumentKind, RETUNE_RANGE, TuningPreset};
+use crate::guitar::music::{Instrument, InstrumentKind, RETUNE_RANGE, TuningPreset};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Resource)]
 #[serde(default)]
@@ -29,17 +29,24 @@ pub struct Settings {
     pub show_note_names: bool,
     /// Sharps and flats in the note games, after the natural notes.
     pub accidentals: bool,
+    /// The notes of "Learn notes" are not played on the speaker.
+    pub mute: bool,
     /// The right answers in a row that clear a new note.
     pub clear_streak: u8,
     /// The metronome in the drills, with the tempo of each drill going up to its target.
     pub metronome: bool,
-    /// The drill notes per beat of the metronome: 1 quarter notes, 2 eighths, 4 sixteenths.
+    /// The drill notes per beat of the metronome: 1 quarter notes, 2 eighths, 4 sixteenths. No
+    /// longer set on the screen: the score of the drill shows the rhythm.
     pub notes_per_beat: u8,
-    pub theme: crate::theme::Theme,
+    /// The note to play sounds on the speaker at its time in a drill, to train the ear and the
+    /// time. On by default since 2026-11-28: saved under a new name so the old "off" of every
+    /// player is not kept.
+    #[serde(rename = "play_notes")]
+    pub reference_notes: bool,
+    /// The metronome section of the drill is shown (the gear of the drill opens and closes it).
+    pub metronome_panel: bool,
     /// The scale of the scale exercises.
-    pub scale: crate::scales::Scale,
-    /// The zoom over the scale that fits the window, see [`crate::zoom`].
-    pub zoom: f32,
+    pub scale: crate::guitar::scales::Scale,
     /// The minutes of practice of a day for the streak.
     pub daily_goal_minutes: u32,
     /// The help was shown, on the first start.
@@ -82,12 +89,13 @@ impl Settings {
             drill_shifts: 1,
             show_note_names: false,
             accidentals: false,
+            mute: false,
             clear_streak: 3,
             metronome: true,
             notes_per_beat: 1,
-            theme: crate::theme::Theme::Dark,
-            scale: crate::scales::Scale::default(),
-            zoom: 1.0,
+            metronome_panel: false,
+            reference_notes: true,
+            scale: crate::guitar::scales::Scale::default(),
             daily_goal_minutes: 10,
             help_seen: false,
             find_tutorial_done: false,
@@ -99,8 +107,8 @@ impl Settings {
     }
 
     /// Every exercise of the drills page for this instrument and scale.
-    pub fn catalog(&self) -> crate::exercises::Catalog {
-        crate::exercises::catalog(&self.instrument(), self.scale)
+    pub fn catalog(&self) -> crate::guitar::exercises::Catalog {
+        crate::guitar::exercises::catalog(&self.instrument(), self.scale)
     }
 
     /// The RMS level of the microphone gate.
@@ -131,22 +139,17 @@ impl Settings {
         self.clear_streak = self.clear_streak.clamp(1, 10);
         self.notes_per_beat = self.notes_per_beat.clamp(1, 4);
         self.scale = self.scale.sanitized();
-        if !self.zoom.is_finite() {
-            self.zoom = 1.0;
-        }
         self.daily_goal_minutes = self.daily_goal_minutes.clamp(1, 120);
-        self.zoom = self.zoom.clamp(crate::zoom::MIN_ZOOM / 3.0, crate::zoom::MAX_ZOOM / 0.75);
     }
 
     pub fn load() -> Self {
-        let mut settings: Settings = crate::storage::load("settings").unwrap_or_default();
+        let mut settings: Settings = crate::guitar::storage::load("settings").unwrap_or_default();
         settings.sanitize();
-        crate::theme::set(settings.theme);
         settings
     }
 
     pub fn save(&self) {
-        crate::storage::save("settings", self);
+        crate::guitar::storage::save("settings", self);
     }
 }
 

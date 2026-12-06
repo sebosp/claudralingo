@@ -168,10 +168,13 @@ fn answer_of(text: &str) -> String {
 }
 
 /// A word to shoot down: what it shows and what to type.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 struct Word {
     shown: String,
     answer: String,
+    /// Freshly learned: of the last lesson passed, or one of the last hanzi learned. Thrown at
+    /// [`difficulty::SURVIVOR_NEW_SHARE`], see rule 20 of `docs/survivor.md`.
+    fresh: bool,
     /// The pinyin with its tones, under the hanzi when the difficulty reveals it
     /// ([`difficulty::SURVIVOR_PINYIN_REVEAL`]).
     pinyin: Option<String>,
@@ -282,6 +285,14 @@ impl Game {
     }
 
     /// The next word, of the lengths of the moment.
+    /// The share of the words thrown that are fresh now: the difficulty's, reached after the
+    /// ramp.
+    fn new_share(&self) -> f32 {
+        difficulty::SURVIVOR_NEW_SHARE[self.difficulty.index()] * (self.elapsed / difficulty::SURVIVOR_NEW_SHARE_RAMP).clamp(0.0, 1.0)
+    }
+
+    /// Rule 20: a fresh word by the share, else a known one; of the lengths of the moment, not
+    /// on the screen. `roll` in [0, 1).
     fn pick(&self, roll: f32) -> Option<Word> {
         let longest = self.longest();
         let length = |w: &Word| w.shown.chars().count();
@@ -292,7 +303,12 @@ impl Game {
         let on_screen = |w: &Word| self.foes.iter().any(|f| f.word.answer == w.answer);
         let fits: Vec<&Word> = self.pool.iter().filter(|w| (shortest..=longest).contains(&length(w)) && !on_screen(w)).collect();
         let fits = if fits.is_empty() { self.pool.iter().collect() } else { fits };
-        fits.get((roll * fits.len() as f32) as usize).map(|w| (*w).clone())
+        // One roll decides fresh or known and picks within: the rest of it is uniform again.
+        let share = self.new_share();
+        let (fresh, roll) = if roll < share { (true, roll / share.max(1e-6)) } else { (false, (roll - share) / (1.0 - share).max(1e-6)) };
+        let of_kind: Vec<&&Word> = fits.iter().filter(|w| w.fresh == fresh).collect();
+        let of_kind = if of_kind.is_empty() { fits.iter().collect() } else { of_kind };
+        of_kind.get((roll.clamp(0.0, 0.999_99) * of_kind.len() as f32) as usize).map(|w| (**w).clone())
     }
 
     fn word_width(&self, word: &Word) -> f32 {
@@ -436,10 +452,12 @@ impl Game {
 }
 
 /// The words of the marine: the most common English words (level 10 of SCOWL), letters only.
-fn english_words() -> Vec<Word> {
+/// The common English words (SCOWL up to level 10) typed with `known` letters only: the ones
+/// with a `fresh` letter are fresh.
+fn english_words(known: &[char], fresh: &[char]) -> Vec<Word> {
     let mut words = Vec::new();
     let mut level = 0;
-    for line in crate::course::DICTIONARY.lines() {
+    for line in crate::language::Language::English.texts().dictionary.lines() {
         if let Some(l) = line.strip_prefix("= ") {
             level = l.trim().parse().unwrap_or(99);
             continue;
@@ -448,26 +466,76 @@ fn english_words() -> Vec<Word> {
             continue;
         }
         let word = line.trim();
-        if (2..=12).contains(&word.len()) && word.chars().all(|c| c.is_ascii_lowercase()) {
-            words.push(Word { shown: word.to_string(), answer: word.to_string(), pinyin: None });
+        let typed = |c: char| known.contains(&c) || fresh.contains(&c);
+        if (2..=12).contains(&word.len()) && word.chars().all(|c| c.is_ascii_lowercase() && typed(c)) {
+            let is_fresh = word.chars().any(|c| fresh.contains(&c));
+            words.push(Word { shown: word.to_string(), answer: word.to_string(), pinyin: None, fresh: is_fresh });
         }
     }
     words
 }
 
-/// The words of the ink warrior: the hanzi levels reached and the next one.
-fn hanzi_words(data: &crate::hanzi::data::HanziData, level: usize, with_pinyin: bool) -> Vec<Word> {
-    let last = (level + 1).min(data.levels.len().saturating_sub(1));
-    let mut words: Vec<Word> = data.levels[..=last]
-        .iter()
-        .flat_map(|l| l.words.clone())
-        .filter_map(|i| data.words.get(i))
-        .map(|w| Word { shown: w.word.clone(), answer: answer_of(&w.pinyin), pinyin: with_pinyin.then(|| w.pinyin.clone()) })
-        .filter(|w| !w.answer.is_empty())
-        .collect();
+/// Rule 20, the marine: the words of the letters of the basic lessons passed, the ones with a
+/// letter of the last lesson passed fresh. Too few words (the first lessons): the lessons ahead
+/// fill the pool up to [`difficulty::SURVIVOR_MIN_POOL`].
+fn typing_pool(progress: &Progress, grid: &crate::klavaro::KbdGrid) -> Vec<Word> {
+    use crate::klavaro::basic::lesson_char_set;
+    let sessions = progress.layouts.get(progress.layout.key()).map(|l| l.sessions.as_slice()).unwrap_or_default();
+    let passed = |lesson: usize| {
+        crate::lessons::best_grade(sessions.iter().filter(|s| s.lesson == Some(lesson)), crate::progress::ExerciseMode::Basic).is_some()
+    };
+    let mut lessons: Vec<usize> = (1..=crate::klavaro::N_BASIC_LESSONS).filter(|l| passed(*l)).collect();
+    let mut ahead = (1..=crate::klavaro::N_BASIC_LESSONS).filter(|l| !passed(*l));
+    loop {
+        let (last, earlier) = match lessons.split_last() {
+            Some((last, earlier)) => (vec![*last], earlier.to_vec()),
+            None => (Vec::new(), Vec::new()),
+        };
+        let chars_of = |ls: &[usize]| -> Vec<char> { ls.iter().flat_map(|l| lesson_char_set(*l, grid)).collect() };
+        let (known, fresh) = (chars_of(&earlier), chars_of(&last));
+        let fresh: Vec<char> = fresh.into_iter().filter(|c| !known.contains(c)).collect();
+        let words = english_words(&known, &fresh);
+        if words.len() >= difficulty::SURVIVOR_MIN_POOL {
+            return words;
+        }
+        match ahead.next() {
+            Some(next) => lessons.push(next),
+            None => return words,
+        }
+    }
+}
+
+/// Rule 20, the ink warrior: the words learned (the levels done and the words done of the
+/// current level), the last [`FRESH_HANZI`] learned fresh. Too few: the current level fills
+/// the pool up to [`difficulty::SURVIVOR_MIN_POOL`].
+fn hanzi_pool(progress: &Progress, data: &crate::hanzi::data::HanziData, with_pinyin: bool) -> Vec<Word> {
+    let hanzi = &progress.hanzi;
+    let word_of = |i: usize, fresh: bool| {
+        data.words.get(i).map(|w| Word { shown: w.word.clone(), answer: answer_of(&w.pinyin), pinyin: with_pinyin.then(|| w.pinyin.clone()), fresh })
+    };
+    // In the order they were learned: the levels done, then the current level up to its word.
+    let mut learned: Vec<usize> = Vec::new();
+    for (i, level) in data.levels.iter().enumerate() {
+        if hanzi.levels_done.contains_key(&i) {
+            learned.extend(level.words.clone());
+        } else if i == hanzi.level {
+            learned.extend(level.words.clone().take(hanzi.word));
+        }
+    }
+    let fresh_from = learned.len().saturating_sub(FRESH_HANZI);
+    let mut words: Vec<Word> = learned.iter().enumerate().filter_map(|(n, i)| word_of(*i, n >= fresh_from)).collect();
+    if words.len() < difficulty::SURVIVOR_MIN_POOL
+        && let Some(level) = data.levels.get(hanzi.level)
+    {
+        words.extend(level.words.clone().filter(|i| !learned.contains(i)).filter_map(|i| word_of(i, true)));
+    }
+    words.retain(|w| !w.answer.is_empty());
     words.dedup_by(|a, b| a.shown == b.shown);
     words
 }
+
+/// The hanzi words learned last that are fresh.
+const FRESH_HANZI: usize = 3;
 
 /// Starts a game, from the main menu.
 #[derive(Message, Debug, Clone, Copy)]
@@ -886,6 +954,7 @@ fn start(
     progress: Res<Progress>,
     hanzi: Res<crate::hanzi::data::HanziData>,
     layout: Res<crate::game::ActiveLayout>,
+    grid: Res<crate::game::Grid>,
     theme: Res<UiTheme>,
     asset_server: Res<AssetServer>,
     boxes: Query<Entity, With<InputBox>>,
@@ -919,8 +988,8 @@ fn start(
     }
     let difficulty = progress.difficulty;
     let pool = match kind {
-        Kind::Typing => english_words(),
-        Kind::Hanzi => hanzi_words(&hanzi, progress.hanzi.level, difficulty::SURVIVOR_PINYIN_REVEAL[difficulty.index()].is_some()),
+        Kind::Typing => typing_pool(&progress, &grid.0),
+        Kind::Hanzi => hanzi_pool(&progress, &hanzi, difficulty::SURVIVOR_PINYIN_REVEAL[difficulty.index()].is_some()),
     };
     let best_before = best(&progress, kind).map(|r| r.seconds);
     game.start(kind, difficulty, pool, best_before);
@@ -937,14 +1006,28 @@ fn leave(panel: Res<Panel>, mut game: ResMut<Game>, mut commands: Commands) {
     }
 }
 
-/// The keyboard, while the game is open: the letters, Backspace, Enter fires, Escape pauses.
-fn read_keys(mut events: MessageReader<KeyboardInput>, mut game: ResMut<Game>, mut panel_mut: ResMut<Panel>, mut starts: MessageWriter<StartSurvivor>) {
+/// The keyboard, while the game is open: the letters, Backspace, Enter fires, Escape pauses,
+/// Escape twice leaves.
+fn read_keys(
+    mut events: MessageReader<KeyboardInput>,
+    mut game: ResMut<Game>,
+    mut panel_mut: ResMut<Panel>,
+    mut starts: MessageWriter<StartSurvivor>,
+    time: Res<Time<Real>>,
+    mut second: ResMut<crate::home::SecondEscape>,
+) {
     if *panel_mut != Panel::Survivor {
         events.clear();
         return;
     }
     for event in events.read() {
         if event.state != ButtonState::Pressed {
+            continue;
+        }
+        // Esc twice within a moment leaves for the main menu, as everywhere (rule 13); the first
+        // one still pauses or resumes.
+        if event.logical_key == Key::Escape && !event.repeat && game.state != State::Over && second.pressed(time.elapsed_secs_f64(), "leave the game") {
+            *panel_mut = Panel::Home;
             continue;
         }
         match (game.state, &event.logical_key) {
@@ -1429,8 +1512,8 @@ mod tests {
     fn game(kind: Kind) -> Game {
         let mut game = Game { size: Vec2::new(1280.0, 880.0), ..default() };
         let pool = match kind {
-            Kind::Typing => english_words(),
-            Kind::Hanzi => vec![Word { shown: "你好".into(), answer: "nihao".into(), pinyin: None }],
+            Kind::Typing => english_words(&('a'..='z').collect::<Vec<_>>(), &[]),
+            Kind::Hanzi => vec![Word { shown: "你好".into(), answer: "nihao".into(), ..Default::default() }],
         };
         game.start(kind, Difficulty::Normal, pool, None);
         game
@@ -1461,7 +1544,7 @@ mod tests {
             game.next_spawn = 1e9;
             game.since_hit = -1e9;
             game.shield = 0.0;
-            game.pool = vec![Word { shown: answer.into(), answer: answer.into(), pinyin: None }];
+            game.pool = vec![Word { shown: answer.into(), answer: answer.into(), ..Default::default() }];
             game.spawn(|| 0.3);
             game.next_spawn = 1e9;
             game.input = answer.into();
@@ -1539,14 +1622,77 @@ mod tests {
         assert_eq!(answer_of("nǐ hǎo"), "nihao");
         assert_eq!(answer_of("NiHao"), "nihao");
         let data = crate::hanzi::data::HanziData::load();
-        let words = hanzi_words(&data, 0, true);
+        let words = hanzi_pool(&Progress::default(), &data, true);
         assert!(words.len() >= 10);
         assert!(words.iter().all(|w| w.answer.chars().all(|c| c.is_ascii_lowercase()) && w.pinyin.is_some()));
     }
 
     #[test]
+    fn the_pools_hold_the_words_learned_and_the_last_ones_are_fresh() {
+        let data = crate::hanzi::data::HanziData::load();
+        // A beginner: nothing learned, the first level fills the pool, all of it fresh.
+        let mut progress = Progress::default();
+        let pool = hanzi_pool(&progress, &data, false);
+        assert!(pool.len() >= difficulty::SURVIVOR_MIN_POOL.min(data.levels[0].words.len()));
+        assert!(pool.iter().all(|w| w.fresh));
+        // Enough levels done to pass the floor, and five words of the next: the last three
+        // learned are fresh, nothing from the levels ahead.
+        let mut learned = 0;
+        let mut level = 0;
+        while learned < difficulty::SURVIVOR_MIN_POOL {
+            progress.hanzi.levels_done.insert(level, 0);
+            learned += data.levels[level].words.len();
+            level += 1;
+        }
+        progress.hanzi.level = level;
+        progress.hanzi.word = 5;
+        learned += 5;
+        let pool = hanzi_pool(&progress, &data, false);
+        assert_eq!(pool.len(), learned);
+        assert_eq!(pool.iter().filter(|w| w.fresh).count(), FRESH_HANZI);
+        assert!(pool[learned - 1].fresh && !pool[0].fresh);
+
+        // The marine: the letters of the lessons passed, the last lesson passed fresh.
+        let grid = crate::klavaro::KbdGrid::qwerty_us();
+        let pool = typing_pool(&Progress::default(), &grid);
+        assert!(pool.len() >= difficulty::SURVIVOR_MIN_POOL, "{}", pool.len());
+        let letters: std::collections::BTreeSet<char> = pool.iter().flat_map(|w| w.shown.chars()).collect();
+        // The lessons ahead filled the pool: a few letters only, not the alphabet.
+        assert!(letters.len() < 20, "{letters:?}");
+        let mut progress = Progress::default();
+        let pass = |progress: &mut Progress, lesson| {
+            progress.current().sessions.push(crate::progress::Session {
+                elapsed: 30.0,
+                mode: crate::progress::ExerciseMode::Basic,
+                lesson: Some(lesson),
+                accuracy: 100.0,
+                velocity: 60.0,
+                fluidness: 80.0,
+                finished_at: 0,
+                quality: None,
+                difficulty: Difficulty::Normal,
+            });
+        };
+        for lesson in 1..=12 {
+            pass(&mut progress, lesson);
+        }
+        let pool = typing_pool(&progress, &grid);
+        let fresh_letters: Vec<char> = crate::klavaro::basic::new_chars(12, &grid);
+        assert!(pool.iter().any(|w| w.fresh) && pool.iter().any(|w| !w.fresh));
+        assert!(pool.iter().filter(|w| w.fresh).all(|w| w.shown.chars().any(|c| fresh_letters.contains(&c))));
+        assert!(pool.iter().filter(|w| !w.fresh).all(|w| !w.shown.chars().any(|c| fresh_letters.contains(&c))));
+        // The share: no fresh word at the start, one in ten on Normal after the ramp.
+        let mut game = Game { size: Vec2::new(1280.0, 880.0), ..default() };
+        game.start(Kind::Typing, Difficulty::Normal, pool, None);
+        assert!(!game.pick(0.0).unwrap().fresh);
+        game.elapsed = difficulty::SURVIVOR_NEW_SHARE_RAMP;
+        assert!(game.pick(0.05).unwrap().fresh);
+        assert!(!game.pick(0.5).unwrap().fresh);
+    }
+
+    #[test]
     fn the_pinyin_shows_always_on_novice_close_on_normal_never_on_hard() {
-        let word = Word { shown: "你好".into(), answer: "nihao".into(), pinyin: Some("nǐ hǎo".into()) };
+        let word = Word { shown: "你好".into(), answer: "nihao".into(), pinyin: Some("nǐ hǎo".into()), ..Default::default() };
         let foe = |left: f32| Foe { id: 1, word: word.clone(), pos: Vec2::new(400.0 * left, 0.0), from: 400.0, speed: 1.0, targeted: false, entity: None };
         let (far, close) = (foe(0.95), foe(0.2));
         assert!(far.pinyin_shown(Difficulty::Novice) && close.pinyin_shown(Difficulty::Novice));

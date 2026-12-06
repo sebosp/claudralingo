@@ -5,8 +5,8 @@
 //! is the bottom line.
 use bevy::prelude::*;
 
-use crate::music::{Clef, LETTERS, Spelled, staff_position};
-use crate::ui::{Fonts, colors, label};
+use crate::guitar::music::{Clef, LETTERS, Spelled, staff_position};
+use crate::guitar::ui::{Fonts, colors, label};
 
 /// Half the distance between two lines: one step of the staff.
 const HALF: f32 = 8.0;
@@ -183,5 +183,269 @@ fn spawn_letters(s: &mut ChildSpawnerCommands, clef: Clef, drawing: &StaffDrawin
         } else {
             s.spawn(line(LINES_RIGHT + 2.0, y_of(p), 26.0, 1.0, color.with_alpha(0.5)));
         }
+    }
+}
+
+/// The length of a note on the score: whole and half notes are white, the shorter ones black,
+/// the eighths with one flag and the sixteenths with two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteValue {
+    Whole,
+    Half,
+    Quarter,
+    Eighth,
+    Sixteenth,
+}
+
+impl NoteValue {
+    /// The note of a drill played `per_beat` notes to a quarter-note beat.
+    pub fn per_beat(per_beat: u8) -> NoteValue {
+        match per_beat {
+            0 | 1 => NoteValue::Quarter,
+            2 | 3 => NoteValue::Eighth,
+            _ => NoteValue::Sixteenth,
+        }
+    }
+
+    /// The note closest to a length in quarter notes.
+    pub fn of_quarters(quarters: f32) -> NoteValue {
+        if quarters >= 3.5 {
+            NoteValue::Whole
+        } else if quarters >= 1.75 {
+            NoteValue::Half
+        } else if quarters >= 0.875 {
+            NoteValue::Quarter
+        } else if quarters >= 0.375 {
+            NoteValue::Eighth
+        } else {
+            NoteValue::Sixteenth
+        }
+    }
+
+    fn white(self) -> bool {
+        matches!(self, NoteValue::Whole | NoteValue::Half)
+    }
+
+    fn flags(self) -> usize {
+        match self {
+            NoteValue::Eighth => 1,
+            NoteValue::Sixteenth => 2,
+            _ => 0,
+        }
+    }
+}
+
+/// A note of the score, in one column under the tablature.
+#[derive(Debug, Clone, Copy)]
+pub struct ScoreNote {
+    /// The written note.
+    pub note: Spelled,
+    pub value: NoteValue,
+    pub color: Color,
+    /// A bar line before the note.
+    pub bar_before: bool,
+}
+
+/// The score under the tablature of a drill: the staff the whole width, a clef in the gutter of
+/// the string names, then one column per column of the tablature.
+#[derive(Component)]
+pub struct ScoreView {
+    pub clef: Clef,
+    /// The highest and the lowest positions with room, for every note of the drill: the height
+    /// stays the same while the notes go by.
+    pub top: i32,
+    pub bottom: i32,
+}
+
+/// Half the distance between two lines of the score.
+const SCORE_HALF: f32 = 7.0;
+const SCORE_MUSIC: f32 = 8.0 * SCORE_HALF;
+/// The notehead.
+const HEAD_W: f32 = 16.0;
+const HEAD_H: f32 = 12.0;
+/// The stem, three and a half spaces.
+const STEM: i32 = 7;
+
+impl ScoreView {
+    /// The room for the notes at these positions, their stems and the staff.
+    pub fn new(clef: Clef, positions: impl IntoIterator<Item = i32>) -> ScoreView {
+        let (mut low, mut high) = (0, 8);
+        for p in positions {
+            low = low.min(p);
+            high = high.max(p);
+        }
+        // The stems go up from the notes under the middle line, down from the others.
+        ScoreView { clef, top: high.max(STEM + 3) + 2, bottom: low.min(8 - STEM - 3) - 2 }
+    }
+
+    pub fn height(&self) -> f32 {
+        (self.top - self.bottom) as f32 * SCORE_HALF + 2.0 * PAD
+    }
+
+    fn y(&self, position: i32) -> f32 {
+        PAD + (self.top - position) as f32 * SCORE_HALF
+    }
+}
+
+/// An empty score; [`draw_score`] fills it.
+pub fn spawn_score(parent: &mut ChildSpawnerCommands, view: ScoreView) {
+    let height = view.height();
+    parent.spawn((
+        Node { width: percent(100), height: px(height), flex_direction: FlexDirection::Row, flex_shrink: 0.0, ..default() },
+        view,
+        Pickable::IGNORE,
+    ));
+}
+
+/// Redraws a score: the clef in a gutter of `gutter` pixels, then a column for each entry of
+/// `columns` (empty past the end of the drill), the column `current` on a background of
+/// `current_bg`, as in the tablature over it.
+pub fn draw_score(
+    commands: &mut Commands,
+    (entity, view): (Entity, &ScoreView),
+    gutter: f32,
+    columns: &[Option<ScoreNote>],
+    current: Option<usize>,
+    current_bg: Color,
+    fonts: &Fonts,
+) {
+    let lines = |cell: &mut ChildSpawnerCommands| {
+        for l in 0..5 {
+            cell.spawn((
+                Node { position_type: PositionType::Absolute, left: px(0), width: percent(100), top: px(view.y(2 * l) - 0.75), height: px(1.5), ..default() },
+                BackgroundColor(colors::ink()),
+                Pickable::IGNORE,
+            ));
+        }
+    };
+    commands.entity(entity).despawn_children();
+    commands.entity(entity).with_children(|s| {
+        s.spawn((Node { width: px(gutter), height: percent(100), flex_shrink: 0.0, ..default() }, Pickable::IGNORE)).with_children(|g| {
+            lines(g);
+            g.spawn(glyph(view.clef.glyph(), 2.0, view.y(0), SCORE_MUSIC, fonts.music(SCORE_MUSIC), colors::ink()));
+        });
+        for (i, note) in columns.iter().enumerate() {
+            let bg = if current == Some(i) { current_bg } else { Color::NONE };
+            s.spawn((Node { flex_grow: 1.0, flex_basis: px(0), height: percent(100), ..default() }, BackgroundColor(bg), Pickable::IGNORE))
+                .with_children(|cell| {
+                    lines(cell);
+                    if let Some(note) = note {
+                        spawn_score_note(cell, view, note, fonts);
+                    }
+                });
+        }
+    });
+}
+
+/// A note centered in its column: ledger lines, accidental, head, stem and flags.
+fn spawn_score_note(cell: &mut ChildSpawnerCommands, view: &ScoreView, note: &ScoreNote, fonts: &Fonts) {
+    let at = |left_from_center: f32, top: f32, width: f32, height: f32| Node {
+        position_type: PositionType::Absolute,
+        left: percent(50),
+        margin: UiRect::left(px(left_from_center)),
+        top: px(top),
+        width: px(width),
+        height: px(height),
+        ..default()
+    };
+    let color = note.color;
+    let position = staff_position(view.clef, note.note);
+    if note.bar_before {
+        cell.spawn((
+            Node { position_type: PositionType::Absolute, left: px(0), top: px(view.y(8)), width: px(1.5), height: px(8.0 * SCORE_HALF), ..default() },
+            BackgroundColor(colors::ink()),
+            Pickable::IGNORE,
+        ));
+    }
+    let ledgers: Vec<i32> = if position < 0 {
+        (position..0).filter(|p| p % 2 == 0).collect()
+    } else if position > 8 {
+        (9..=position).filter(|p| p % 2 == 0).collect()
+    } else {
+        vec![]
+    };
+    for p in ledgers {
+        cell.spawn((at(-HEAD_W / 2.0 - 5.0, view.y(p) - 0.75, HEAD_W + 10.0, 1.5), BackgroundColor(colors::ink()), Pickable::IGNORE));
+    }
+    if let Some(accidental) = note.note.accidental_glyph() {
+        let size = SCORE_MUSIC;
+        cell.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: percent(50),
+                margin: UiRect::left(px(-HEAD_W / 2.0 - 15.0)),
+                top: px(view.y(position) - BASELINE * size),
+                ..default()
+            },
+            Text::new(accidental),
+            fonts.music(size),
+            TextColor(color),
+            TextLayout::no_wrap(),
+            Pickable::IGNORE,
+        ));
+    }
+    // The head, tilted; a white note is a ring.
+    let mut head = cell.spawn((
+        Node { border_radius: BorderRadius::MAX, ..at(-HEAD_W / 2.0, view.y(position) - HEAD_H / 2.0, HEAD_W, HEAD_H) },
+        UiTransform { rotation: Rot2::degrees(-20.0), ..default() },
+        Pickable::IGNORE,
+    ));
+    if note.value.white() {
+        head.insert((
+            Node {
+                border_radius: BorderRadius::MAX,
+                border: UiRect::axes(px(3.5), px(2.0)),
+                ..at(-HEAD_W / 2.0, view.y(position) - HEAD_H / 2.0, HEAD_W, HEAD_H)
+            },
+            BorderColor::all(color),
+        ));
+    } else {
+        head.insert(BackgroundColor(color));
+    }
+    if note.value == NoteValue::Whole {
+        return;
+    }
+    // The stem on the right going up under the middle line, on the left going down from it.
+    let up = position < 4;
+    let length = STEM as f32 * SCORE_HALF;
+    let (x, top) = if up { (HEAD_W / 2.0 - 1.5, view.y(position) - length) } else { (-HEAD_W / 2.0, view.y(position)) };
+    cell.spawn((at(x, top, 1.5, length), BackgroundColor(color), Pickable::IGNORE));
+    // The flags from the end of the stem, to the right.
+    for k in 0..note.value.flags() {
+        let step = 6.0 * k as f32;
+        let (y, angle) = if up { (top + 4.0 + step, 50.0) } else { (top + length - 6.0 - step, -50.0) };
+        cell.spawn((
+            at(x + 1.0, y, 10.0, 2.5),
+            BackgroundColor(color),
+            UiTransform { rotation: Rot2::degrees(angle), ..default() },
+            Pickable::IGNORE,
+        ));
+    }
+}
+
+#[cfg(test)]
+mod score_tests {
+    use super::*;
+
+    #[test]
+    fn the_lengths_of_the_score_follow_the_quarters() {
+        assert_eq!(NoteValue::of_quarters(4.0), NoteValue::Whole);
+        assert_eq!(NoteValue::of_quarters(2.0), NoteValue::Half);
+        assert_eq!(NoteValue::of_quarters(1.0), NoteValue::Quarter);
+        assert_eq!(NoteValue::of_quarters(0.5), NoteValue::Eighth);
+        assert_eq!(NoteValue::of_quarters(0.25), NoteValue::Sixteenth);
+        assert_eq!(NoteValue::per_beat(1), NoteValue::Quarter);
+        assert_eq!(NoteValue::per_beat(2), NoteValue::Eighth);
+        assert_eq!(NoteValue::per_beat(4), NoteValue::Sixteenth);
+    }
+
+    #[test]
+    fn the_score_has_room_for_the_lowest_and_highest_notes_and_their_stems() {
+        let view = ScoreView::new(Clef::Bass, [-6, 3, 13]);
+        assert!(view.bottom <= -6 - 2 && view.top >= 13 + 2);
+        // A stem goes up 7 positions from a note under the middle line.
+        assert!(view.top >= 3 + STEM);
+        let plain = ScoreView::new(Clef::Bass, [4]);
+        assert!(plain.bottom <= 8 - STEM && plain.top >= STEM + 3);
     }
 }

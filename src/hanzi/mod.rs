@@ -223,6 +223,10 @@ pub struct Practice {
     accuracies: Vec<f32>,
     /// The word is one of the weak words reviewed.
     reviewing: bool,
+    /// The word is the one learned before the new one just written, written again from memory
+    /// so that it stays (AGENTS.md, the new items with the ones just learned); then the word
+    /// at this index, the end of the level for its last word.
+    after_recall: Option<usize>,
     /// The character written before the eyes, the brush following its strokes: the seconds
     /// since it began, on the first write of a word.
     intro: Option<f32>,
@@ -842,7 +846,9 @@ fn start_word(
     }
     // Another level or the review picked, with ‹ › or the menus.
     let (word, reviewing) = target_word(&progress, &data);
-    if practice.started && practice.word == word && practice.reviewing == reviewing {
+    // The word before written again stays until the next one, in the same level.
+    let recalling = practice.after_recall.is_some() && data.level_of(practice.word) == data.level_of(word);
+    if practice.started && (practice.word == word || recalling) && practice.reviewing == reviewing {
         return;
     }
     practice.reviewing = reviewing;
@@ -901,9 +907,15 @@ enum Say {
 }
 
 fn when_to_say(mode: ExerciseMode, panel: crate::ui::Panel) -> Say {
+    use crate::ui::Panel;
     match (mode, panel) {
-        (ExerciseMode::Hanzi, crate::ui::Panel::Home) => Say::Later,
-        (ExerciseMode::Hanzi, _) => Say::Now,
+        // The lesson itself.
+        (ExerciseMode::Hanzi, Panel::None | Panel::Strokes) => Say::Now,
+        // Another subject over it (the guitar, a game of Survivor): the hanzi was left, its
+        // word not said, not even later (2026-11-19: the guitar menu opened with a pinyin).
+        (ExerciseMode::Hanzi, Panel::Guitar | Panel::Survivor) => Say::Never,
+        // The main menu, the lessons, the settings, the help over the lesson: said once back.
+        (ExerciseMode::Hanzi, _) => Say::Later,
         _ => Say::Never,
     }
 }
@@ -1369,11 +1381,23 @@ fn pick_candidate(practice: &mut Practice, progress: &mut Progress, data: &Hanzi
     }
     let level = data.level_of(practice.word);
     let range = data.levels[level].words.clone();
-    if practice.word + 1 < range.end {
+    let next = practice.after_recall.unwrap_or(practice.word + 1);
+    // A new word written: the one before it again, from memory, before the next one.
+    if practice.after_recall.is_none() && practice.word > range.start {
+        let before = practice.word - 1;
         progress.hanzi.level = level;
-        progress.hanzi.word = practice.word + 1 - range.start;
+        progress.hanzi.word = next.min(range.end - 1) - range.start;
         progress.save();
-        let next = practice.word + 1;
+        practice.begin(before, vec![Stage::Memory], data);
+        practice.after_recall = Some(next);
+        practice.message = format!("{learned}. Now the word before, {} ({}), from memory.", data.words[before].word, data.words[before].pinyin);
+        speaker.say(&data.words[before].word);
+        return;
+    }
+    if next < range.end {
+        progress.hanzi.level = level;
+        progress.hanzi.word = next - range.start;
+        progress.save();
         let plan = plan_for(progress, data, next);
         practice.begin(next, plan, data);
         practice.message = format!("{learned}. The next word.");
@@ -2026,6 +2050,8 @@ mod tests {
         assert_eq!(when_to_say(ExerciseMode::Hanzi, Panel::Strokes), Say::Now);
         // The main menu at the start, over the hanzi of the last session: it waits.
         assert_eq!(when_to_say(ExerciseMode::Hanzi, Panel::Home), Say::Later);
+        // The guitar opened from the main menu after a hanzi session: never said there.
+        assert_eq!(when_to_say(ExerciseMode::Hanzi, Panel::Guitar), Say::Never);
         assert_eq!(when_to_say(ExerciseMode::Basic, Panel::None), Say::Never);
         assert_eq!(when_to_say(ExerciseMode::Penmanship, Panel::Home), Say::Never);
     }

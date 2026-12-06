@@ -1,7 +1,7 @@
 //! The shapes that find a note again on the fretboard, the tutorial of "Find them all": the same
 //! note on the next string, the octaves two and three strings over, twelve frets up. They come
 //! from the tuning of the instrument, a drop or a custom tuning has its own. Without Bevy.
-use crate::music::{Instrument, Position, Spelled};
+use crate::guitar::music::{Instrument, Position, Spelled};
 
 /// A page of the tutorial: what it shows, the notes to tap and the lines between them.
 #[derive(Debug, Clone, PartialEq)]
@@ -182,7 +182,7 @@ pub fn pages(instrument: &Instrument) -> Vec<Page> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::music::{InstrumentKind, TuningPreset};
+    use crate::guitar::music::{InstrumentKind, TuningPreset};
 
     fn guitar() -> Instrument {
         Instrument::new(InstrumentKind::Guitar, 6, TuningPreset::Standard, 12)
